@@ -1117,7 +1117,7 @@
         els.btnServerCfg.textContent = runtimeCfg.apiBase ? "Đổi Server Pi" : "Kết nối Pi thật";
         els.btnServerCfg.addEventListener("click", function () {
             const input = window.prompt(
-                "Nhập địa chỉ HTTPS của Raspberry Pi Web Server (ví dụ qua Cloudflare Tunnel: https://xxxx.trycloudflare.com).\n\nĐể trống rồi bấm OK nếu muốn chạy Chế độ Mô phỏng (Demo) ngay trên GitHub Pages:",
+                "Nhập địa chỉ HTTPS của Raspberry Pi Web Server (ví dụ: https://xxxx.app.lhr.life hoặc https://xxxx.trycloudflare.com).\n\nĐể trống rồi bấm OK nếu muốn chạy Chế độ Mô phỏng (Demo) ngay trên GitHub Pages:",
                 runtimeCfg.apiBase
             );
             if (input === null) return;

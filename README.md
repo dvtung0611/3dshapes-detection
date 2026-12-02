@@ -227,32 +227,34 @@ Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không ch
   * Tự động kích hoạt nhãn **`Web: Demo (GitHub Pages)`**, mô phỏng thời gian thực vật thể `Cuboid / Cube / Cylinder` đi qua 3 xilanh ở **Chế độ xem (Khách)**.
   * Bấm **Đăng nhập** (tài khoản mẫu `admin` / `admin123`) để thử nghiệm đầy đủ các nút **Dừng băng tải / Chạy băng tải**, **Dừng nhận diện / Bật nhận diện**, **Slow / Medium / Fast** và **Đặt lại bộ đếm** ngay trên trình duyệt mà không cần phần cứng.
 * **Chế độ B — Kết nối điều khiển Raspberry Pi 5 thật từ xa qua Internet (4G / khác mạng Wi-Fi):**
-  1. **Cài đặt `cloudflared` trên Raspberry Pi 5** (Cloudflare Tunnel miễn phí, không cần mở port modem, chỉ cài 1 lần đầu và **không cần** bật `.venv_ncnn`):
-     ```bash
-     curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64.deb -o cloudflared.deb
-     sudo dpkg -i cloudflared.deb
-     cloudflared --version
-     ```
-  2. **Cửa sổ SSH 1 — Khởi chạy chương trình chính & Web Server cổng `8080` (CẦN `source .venv_ncnn/bin/activate`):**
+  1. **Cửa sổ SSH 1 — Khởi chạy chương trình chính & Web Server cổng `8080` (CẦN `source .venv_ncnn/bin/activate`):**
      ```bash
      cd ~/Desktop/3dshapes_detection
      source .venv_ncnn/bin/activate
      python realtime_detectionv2.py
      ```
      Đợi hiện dòng `[WEB] Dashboard đang chạy tại: http://192.168.x.x:8080` và **giữ nguyên Cửa sổ SSH 1 đang chạy**.
-  3. **Cửa sổ SSH 2 — Mở đường hầm HTTPS công khai (KHÔNG cần `source .venv_ncnn/bin/activate`):**
-     Mở thêm 1 cửa sổ Terminal/PowerShell mới, SSH vào Pi (`ssh dvtung@192.168.12.39`) và chạy lệnh dưới đây (dùng `127.0.0.1:8080` kèm `--protocol http2 --edge-ip-version 4` để tránh lỗi mạng chặn UDP/QUIC hoặc kẹt IPv6 trên Pi):
-     ```bash
-     mv ~/.cloudflared/config.yml ~/.cloudflared/config.yml.bak 2>/dev/null
-     cloudflared tunnel --url http://127.0.0.1:8080 --protocol http2 --edge-ip-version 4 --no-autoupdate
-     ```
-     *(Mẹo: Nếu nhiều dòng log làm trôi khuất link, chạy lệnh lọc gọn sau để chỉ hiện rõ đường dẫn HTTPS):*
-     ```bash
-     cloudflared tunnel --url http://127.0.0.1:8080 --protocol http2 --edge-ip-version 4 --no-autoupdate 2>&1 | tee /tmp/cf.log | grep --line-buffered -E "https://[-a-z0-9]+\.trycloudflare\.com|ERR"
-     ```
-     Sau khoảng 2–5 giây, Terminal sẽ cấp đường dẫn công khai dạng `https://xxxx-xxxx-xxxx-xxxx.trycloudflare.com`. **Giữ cả 2 cửa sổ SSH cùng chạy** *(lưu ý: mỗi lần tắt bật lại `cloudflared` sẽ sinh ra một đường dẫn mới)*.
-  4. **Kết nối từ trình duyệt bất kỳ qua 4G / Wi-Fi khác:**
-     * Mở trang `https://dvtung0611.github.io/3dshapes-detection/`, nhấn nút **"Kết nối Pi thật"** ở góc phải trên cùng, dán đường dẫn `https://xxxx-xxxx.trycloudflare.com` vào rồi bấm **OK** *(hoặc mở trực tiếp dạng `https://dvtung0611.github.io/3dshapes-detection/?api=https://xxxx-xxxx.trycloudflare.com`)*.
+  2. **Cửa sổ SSH 2 — Mở đường hầm HTTPS công khai (KHÔNG cần `source .venv_ncnn/bin/activate`):**
+     Mở thêm 1 cửa sổ Terminal/PowerShell mới, SSH vào Pi (`ssh dvtung@192.168.12.39`) và chọn **1 trong 2 cách** dưới đây:
+     * **Cách 1 — Dùng `localhost.run` qua SSH có sẵn (Khuyên dùng: không cần cài thêm phần mềm, không bị lỗi giới hạn `429` của nhà mạng):**
+       ```bash
+       ssh -T -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -R 80:127.0.0.1:8080 nokey@localhost.run | grep --line-buffered -E "https://[a-z0-9.-]+\.lhr\.life"
+       ```
+       Sau 2–3 giây, màn hình sẽ in gọn đường dẫn HTTPS dạng `https://xxxx.app.lhr.life`.
+     * **Cách 2 — Dùng `cloudflared` (Cloudflare Quick Tunnel):**
+       Cài đặt 1 lần đầu (nếu chưa cài):
+       ```bash
+       curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64.deb -o cloudflared.deb
+       sudo dpkg -i cloudflared.deb
+       ```
+       Sau đó chạy lệnh tạo tunnel:
+       ```bash
+       mv ~/.cloudflared/config.yml ~/.cloudflared/config.yml.bak 2>/dev/null
+       cloudflared tunnel --url http://127.0.0.1:8080 --protocol http2 --no-autoupdate 2>&1 | tee /tmp/cf.log | grep --line-buffered -E "https://[-a-z0-9]+\.trycloudflare\.com|429|ERR"
+       ```
+       *(Lưu ý: Nếu nhà mạng dùng chung IP CGNAT khiến Cloudflare báo `quick tunnel provisioning failed with status 429`, hãy chuyển sang dùng **Cách 1 (`localhost.run`)** ở trên là chạy được ngay).*
+  3. **Kết nối từ trình duyệt bất kỳ qua 4G / Wi-Fi khác:**
+     * **Giữ cả 2 cửa sổ SSH cùng chạy**, mở trang `https://dvtung0611.github.io/3dshapes-detection/`, nhấn nút **"Kết nối Pi thật"** ở góc phải trên cùng, dán đường dẫn HTTPS vừa nhận được (`https://xxxx.app.lhr.life` hoặc `https://xxxx.trycloudflare.com`) vào rồi bấm **OK** *(hoặc mở trực tiếp dạng `https://dvtung0611.github.io/3dshapes-detection/?api=https://xxxx.app.lhr.life`)*.
      * Bấm **Đăng nhập** (`admin` / `admin123`) để điều khiển chạy/dừng băng tải, bật/dừng nhận diện AI, đổi tốc độ `Slow / Medium / Fast` và đặt lại bộ đếm trực tiếp qua Internet!
      * *(Muốn quay lại chế độ Demo trên GitHub Pages: bấm **"Đổi Server Pi"** $\rightarrow$ xóa trống ô nhập $\rightarrow$ bấm **OK**).*
 
@@ -310,10 +312,10 @@ Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không ch
   ```powershell
   scp -r Raspberry_Pi5_Code/pi_esp32_comm.py Raspberry_Pi5_Code/realtime_detectionv2.py Raspberry_Pi5_Code/test_pi_esp32_usb.py Raspberry_Pi5_Code/web dvtung@192.168.12.39:~/Desktop/3dshapes_detection/
   ```
-* **Chạy `cloudflared` nhưng không thấy đường dẫn `https://...trycloudflare.com`:**
-  Do mạng Wi-Fi/nhà mạng chặn giao thức mặc định `QUIC` (UDP 7844), kẹt IPv6, vướng file `~/.cloudflared/config.yml` cũ, hoặc dòng link in ra ở đầu bị log đẩy trôi lên trên. Hãy dùng đầy đủ cờ `--url http://127.0.0.1:8080 --protocol http2 --edge-ip-version 4 --no-autoupdate` như **Mục 5 — Chế độ B** (hoặc chạy `grep -o "https://[-a-z0-9]*\.trycloudflare\.com" /tmp/cf.log` để lấy lại link).
-* **Mở link `trycloudflare.com` báo `502 Bad Gateway` hoặc Web báo mất kết nối:**
-  Kiểm tra Cửa sổ SSH 1 vẫn đang chạy `realtime_detectionv2.py` (hoặc `web/server.py`) ở cổng `8080`, và đảm bảo bạn đã dán đúng link `trycloudflare.com` mới nhất vào nút **"Đổi Server Pi"** sau mỗi lần khởi động lại `cloudflared`.
+* **Lỗi `quick tunnel provisioning failed with status 429` hoặc không thấy link khi chạy `cloudflared`:**
+  Lỗi `status 429: [10000] Tunnelstore request failed` xảy ra khi dải IP CGNAT dùng chung của nhà mạng (FPT/Viettel/VNPT/4G) bị Cloudflare giới hạn số lượng Quick Tunnel miễn phí. Chuyển sang chạy lệnh `localhost.run` có sẵn qua SSH ở **Mục 5 — Chế độ B (Cách 1)** là lấy được link `https://xxxx.app.lhr.life` ngay lập tức mà không cần đợi.
+* **Mở link tunnel (`lhr.life` / `trycloudflare.com`) báo `502 Bad Gateway` hoặc Web báo mất kết nối:**
+  Kiểm tra Cửa sổ SSH 1 vẫn đang chạy `realtime_detectionv2.py` (hoặc `web/server.py`) ở cổng `8080`, và đảm bảo bạn đã dán đúng link HTTPS mới nhất vào nút **"Đổi Server Pi"** nếu đường hầm vừa khởi động lại hoặc đổi tên miền.
 * **Lỗi `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` khi `ssh` hoặc `scp` vào Pi:**
   Xảy ra khi khóa SSH cũ của IP `192.168.12.39` còn lưu trong `known_hosts`. Xóa khóa cũ trên Windows bằng lệnh:
   ```powershell
