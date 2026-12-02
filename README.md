@@ -227,18 +227,34 @@ Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không ch
   * Tự động kích hoạt nhãn **`Web: Demo (GitHub Pages)`**, mô phỏng thời gian thực vật thể `Cuboid / Cube / Cylinder` đi qua 3 xilanh ở **Chế độ xem (Khách)**.
   * Bấm **Đăng nhập** (tài khoản mẫu `admin` / `admin123`) để thử nghiệm đầy đủ các nút **Dừng băng tải / Chạy băng tải**, **Dừng nhận diện / Bật nhận diện**, **Slow / Medium / Fast** và **Đặt lại bộ đếm** ngay trên trình duyệt mà không cần phần cứng.
 * **Chế độ B — Kết nối điều khiển Raspberry Pi 5 thật từ xa qua Internet (4G / khác mạng Wi-Fi):**
-  1. Cài đặt công cụ `cloudflared` (Cloudflare Tunnel miễn phí, không cần mở port modem) trên Raspberry Pi 5 (chỉ cần cài 1 lần):
+  1. **Cài đặt `cloudflared` trên Raspberry Pi 5** (Cloudflare Tunnel miễn phí, không cần mở port modem, chỉ cài 1 lần đầu và **không cần** bật `.venv_ncnn`):
      ```bash
      curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64.deb -o cloudflared.deb
      sudo dpkg -i cloudflared.deb
+     cloudflared --version
      ```
-  2. Trong lúc chương trình `realtime_detectionv2.py` (hoặc `web/server.py`) đang chạy ở cổng `8080`, mở thêm 1 cửa sổ SSH trên Pi và chạy:
+  2. **Cửa sổ SSH 1 — Khởi chạy chương trình chính & Web Server cổng `8080` (CẦN `source .venv_ncnn/bin/activate`):**
      ```bash
-     cloudflared tunnel --url http://localhost:8080
+     cd ~/Desktop/3dshapes_detection
+     source .venv_ncnn/bin/activate
+     python realtime_detectionv2.py
      ```
-     Terminal sẽ cấp một đường dẫn HTTPS công khai dạng `https://xxxx-xxxx.trycloudflare.com`.
-  3. Mở trang `https://dvtung0611.github.io/3dshapes-detection/`, nhấn nút **"Kết nối Pi thật"** ở góc phải trên cùng, dán đường dẫn `https://xxxx-xxxx.trycloudflare.com` vào rồi bấm **OK** để giám sát sản lượng và điều chỉnh tốc độ băng tải trực tiếp qua Internet!
-     *(Mẹo: Muốn quay lại chế độ Demo trên GitHub Pages, bấm **"Đổi Server Pi"** $\rightarrow$ xóa trống ô nhập $\rightarrow$ bấm **OK**).*
+     Đợi hiện dòng `[WEB] Dashboard đang chạy tại: http://192.168.x.x:8080` và **giữ nguyên Cửa sổ SSH 1 đang chạy**.
+  3. **Cửa sổ SSH 2 — Mở đường hầm HTTPS công khai (KHÔNG cần `source .venv_ncnn/bin/activate`):**
+     Mở thêm 1 cửa sổ Terminal/PowerShell mới, SSH vào Pi (`ssh dvtung@192.168.12.39`) và chạy lệnh dưới đây (dùng `127.0.0.1:8080` kèm `--protocol http2 --edge-ip-version 4` để tránh lỗi mạng chặn UDP/QUIC hoặc kẹt IPv6 trên Pi):
+     ```bash
+     mv ~/.cloudflared/config.yml ~/.cloudflared/config.yml.bak 2>/dev/null
+     cloudflared tunnel --url http://127.0.0.1:8080 --protocol http2 --edge-ip-version 4 --no-autoupdate
+     ```
+     *(Mẹo: Nếu nhiều dòng log làm trôi khuất link, chạy lệnh lọc gọn sau để chỉ hiện rõ đường dẫn HTTPS):*
+     ```bash
+     cloudflared tunnel --url http://127.0.0.1:8080 --protocol http2 --edge-ip-version 4 --no-autoupdate 2>&1 | tee /tmp/cf.log | grep --line-buffered -E "https://[-a-z0-9]+\.trycloudflare\.com|ERR"
+     ```
+     Sau khoảng 2–5 giây, Terminal sẽ cấp đường dẫn công khai dạng `https://xxxx-xxxx-xxxx-xxxx.trycloudflare.com`. **Giữ cả 2 cửa sổ SSH cùng chạy** *(lưu ý: mỗi lần tắt bật lại `cloudflared` sẽ sinh ra một đường dẫn mới)*.
+  4. **Kết nối từ trình duyệt bất kỳ qua 4G / Wi-Fi khác:**
+     * Mở trang `https://dvtung0611.github.io/3dshapes-detection/`, nhấn nút **"Kết nối Pi thật"** ở góc phải trên cùng, dán đường dẫn `https://xxxx-xxxx.trycloudflare.com` vào rồi bấm **OK** *(hoặc mở trực tiếp dạng `https://dvtung0611.github.io/3dshapes-detection/?api=https://xxxx-xxxx.trycloudflare.com`)*.
+     * Bấm **Đăng nhập** (`admin` / `admin123`) để điều khiển chạy/dừng băng tải, bật/dừng nhận diện AI, đổi tốc độ `Slow / Medium / Fast` và đặt lại bộ đếm trực tiếp qua Internet!
+     * *(Muốn quay lại chế độ Demo trên GitHub Pages: bấm **"Đổi Server Pi"** $\rightarrow$ xóa trống ô nhập $\rightarrow$ bấm **OK**).*
 
 > **Lưu ý khi làm việc với Git trên repo này:**
 > * Kho GitHub `dvtung0611/3dshapes-detection` sử dụng chuẩn băm **`SHA-256`** (`object-format=sha256`). Khi `git clone` (với Git $\ge$ 2.42), Git sẽ tự động nhận diện chuẩn `sha256`. Nếu khởi tạo thủ công thư mục mới bằng `git init`, cần thêm cờ `git init --object-format=sha256 -b main`.
@@ -294,6 +310,10 @@ Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không ch
   ```powershell
   scp -r Raspberry_Pi5_Code/pi_esp32_comm.py Raspberry_Pi5_Code/realtime_detectionv2.py Raspberry_Pi5_Code/test_pi_esp32_usb.py Raspberry_Pi5_Code/web dvtung@192.168.12.39:~/Desktop/3dshapes_detection/
   ```
+* **Chạy `cloudflared` nhưng không thấy đường dẫn `https://...trycloudflare.com`:**
+  Do mạng Wi-Fi/nhà mạng chặn giao thức mặc định `QUIC` (UDP 7844), kẹt IPv6, vướng file `~/.cloudflared/config.yml` cũ, hoặc dòng link in ra ở đầu bị log đẩy trôi lên trên. Hãy dùng đầy đủ cờ `--url http://127.0.0.1:8080 --protocol http2 --edge-ip-version 4 --no-autoupdate` như **Mục 5 — Chế độ B** (hoặc chạy `grep -o "https://[-a-z0-9]*\.trycloudflare\.com" /tmp/cf.log` để lấy lại link).
+* **Mở link `trycloudflare.com` báo `502 Bad Gateway` hoặc Web báo mất kết nối:**
+  Kiểm tra Cửa sổ SSH 1 vẫn đang chạy `realtime_detectionv2.py` (hoặc `web/server.py`) ở cổng `8080`, và đảm bảo bạn đã dán đúng link `trycloudflare.com` mới nhất vào nút **"Đổi Server Pi"** sau mỗi lần khởi động lại `cloudflared`.
 * **Lỗi `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` khi `ssh` hoặc `scp` vào Pi:**
   Xảy ra khi khóa SSH cũ của IP `192.168.12.39` còn lưu trong `known_hosts`. Xóa khóa cũ trên Windows bằng lệnh:
   ```powershell
