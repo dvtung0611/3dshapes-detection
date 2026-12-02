@@ -87,6 +87,9 @@ esp32 = PiESP32Comm(
     on_telemetry=web_ctx["on_telemetry"],
 )
 web_ctx["set_speed_handler"](esp32.send_speed)
+web_ctx["set_conveyor_handler"](esp32.send_running_state)
+web_ctx["set_detection_handler"](esp32.set_detection_enabled)
+web_ctx["set_reset_handler"](esp32.reset_pushed_counts)
 web_ctx["set_esp32_connected"](True, virtual=esp32.virtual_mode)
 
 print("ESP32 communication & Web Dashboard ready!")
@@ -193,6 +196,46 @@ try:
                 continue
 
             frame = latest_frame
+
+
+        # ----------------------------------
+        # Check if AI recognition is paused from Web Dashboard
+        # (Conveyor belt continues running normally)
+        # ----------------------------------
+
+        if not esp32.is_detection_enabled():
+
+            if SHOW_GUI:
+
+                paused_frame = frame.copy()
+
+                cv2.putText(
+                    paused_frame,
+                    "DETECTION PAUSED (Conveyor still running)",
+                    (10, 32),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.65,
+                    (0, 180, 255),
+                    2
+                )
+
+                cv2.imshow(
+                    "3D Shapes Detection",
+                    paused_frame
+                )
+
+                key = cv2.waitKey(30) & 0xFF
+
+                if key == ord("q"):
+                    break
+
+            else:
+
+                time.sleep(0.05)
+
+            fps_counter = 0
+            fps_start = time.perf_counter()
+            continue
 
 
         # ----------------------------------

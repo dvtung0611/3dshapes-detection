@@ -7,6 +7,9 @@ esp32 = PiESP32Comm(
     on_telemetry=web_ctx["on_telemetry"],
 )
 web_ctx["set_speed_handler"](esp32.send_speed)
+web_ctx["set_conveyor_handler"](esp32.send_running_state)
+web_ctx["set_detection_handler"](esp32.set_detection_enabled)
+web_ctx["set_reset_handler"](esp32.reset_pushed_counts)
 web_ctx["set_esp32_connected"](True, virtual=esp32.virtual_mode)
 
 try:
@@ -20,6 +23,9 @@ try:
         print("s: Slow     (50% PWM ~ 0.10 m/s)")
         print("m: Medium   (65% PWM ~ 0.13 m/s)")
         print("f: Fast     (80% PWM ~ 0.16 m/s)")
+        print("r: Run conveyor")
+        print("p: Stop conveyor")
+        print("d: Toggle detection (enable/pause)")
         print("q: Quit")
 
         choice = input("Command: ").strip().lower()
@@ -34,6 +40,12 @@ try:
             esp32.send_speed_level("medium")
         elif choice == "f":
             esp32.send_speed_level("fast")
+        elif choice == "r":
+            esp32.send_running_state(True)
+        elif choice == "p":
+            esp32.send_running_state(False)
+        elif choice == "d":
+            esp32.set_detection_enabled(not esp32.is_detection_enabled())
         else:
             print("Invalid input")
 

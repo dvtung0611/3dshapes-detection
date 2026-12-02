@@ -197,9 +197,10 @@ class PiESP32Comm:
                 self.port = "VIRTUAL_ESP32"
 
         self.tx_lock = threading.Lock()
-        self.state_lock = threading.Lock()
+        self.state_lock = threading.RLock()
 
         # Detection state
+        self.detection_enabled = True
         self.candidate_class = None
         self.candidate_start = None
         self.object_confirmed = False
@@ -251,12 +252,13 @@ class PiESP32Comm:
         """Mô phỏng mượt tốc độ băng tải & gửi telemetry định kỳ khi không cắm ESP32."""
         while self.running:
             with self.state_lock:
-                target = float(self.target_speed) if self.system_running else 0.0
+                configured_target = int(self.target_speed)
+                effective_target = float(configured_target) if self.system_running else 0.0
                 current = self.conveyor_speed
 
-                if abs(target - current) <= 2.5:
-                    current = target
-                elif current < target:
+                if abs(effective_target - current) <= 2.5:
+                    current = effective_target
+                elif current < effective_target:
                     current += 2.5
                 else:
                     current -= 2.5
@@ -267,7 +269,7 @@ class PiESP32Comm:
 
             self._handle_telemetry({
                 "speed": current,
-                "target_speed": int(target),
+                "target_speed": configured_target,
                 "mode": mode,
                 "running": running,
             })
@@ -276,7 +278,9 @@ class PiESP32Comm:
     def _simulate_virtual_push(self, class_id):
         """Mô phỏng xilanh đẩy vật sau khi Camera xác nhận vật thể (chế độ không ESP32)."""
         time.sleep(VIRTUAL_PUSH_DELAY_SEC)
-        if not self.running:
+        with self.state_lock:
+            can_push = self.running and self.system_running
+        if not can_push:
             return
         cyl_num = class_id + 1
         raw_line = (
@@ -322,6 +326,12 @@ class PiESP32Comm:
             print(f"[ERROR] Invalid class ID: {class_id}")
             return False
 
+        with self.state_lock:
+            if not self.detection_enabled:
+                return False
+            if not self.system_running:
+                return False
+
         if self.virtual_mode:
             print(
                 f"[VIRTUAL TX] {CLASS_NAMES[class_id]} "
@@ -366,8 +376,6 @@ class PiESP32Comm:
             with self.state_lock:
                 self.speed_level = lvl
                 self.target_speed = pwm_val
-                self.system_running = True
-                self.system_mode = "automatic"
             print(
                 f"[VIRTUAL SPEED] Level={lvl.upper()} "
                 f"({pwm_val}% PWM ~ {pwm_to_ms(pwm_val):.2f} m/s)"
@@ -408,6 +416,8 @@ class PiESP32Comm:
             with self.state_lock:
                 self.system_running = run_bool
                 self.system_mode = "automatic" if run_bool else "stopped"
+                if not run_bool:
+                    self._reset_detection_unlocked()
             print(f"[VIRTUAL STATE] Conveyor running = {run_bool}")
             return True
 
@@ -416,9 +426,35 @@ class PiESP32Comm:
             "running": run_bool,
         }
         if self._send_json_command(payload):
+            with self.state_lock:
+                self.system_running = run_bool
+                self.system_mode = "automatic" if run_bool else "stopped"
+                if not run_bool:
+                    self._reset_detection_unlocked()
             print(f"[TX] Set conveyor running = {run_bool}")
             return True
         return False
+
+    def set_detection_enabled(self, enabled):
+        """Bật / dừng nhận diện AI mà không ảnh hưởng tới trạng thái chạy của băng tải."""
+        en_bool = bool(enabled)
+        with self.state_lock:
+            self.detection_enabled = en_bool
+            self._reset_detection_unlocked()
+        status_label = "ENABLED" if en_bool else "PAUSED (Conveyor unaffected)"
+        print(f"[DETECT] Object recognition = {status_label}")
+        return True
+
+    def is_detection_enabled(self):
+        with self.state_lock:
+            return self.detection_enabled
+
+    def reset_pushed_counts(self):
+        with self.state_lock:
+            for key in self.pushed_counts:
+                self.pushed_counts[key] = 0
+        print("[COUNTS] Reset pushed object counters to 0")
+        return True
 
     # --------------------------------------------------
     # HANDLE CYLINDER FEEDBACK & TELEMETRY
@@ -482,7 +518,7 @@ class PiESP32Comm:
         running = bool(data.get("running", False))
         speed_ms = pwm_to_ms(speed_pct)
         target_ms = pwm_to_ms(target_pct)
-        level = speed_level_from_pwm(target_pct if running else speed_pct)
+        level = speed_level_from_pwm(target_pct if target_pct > 0 else speed_pct)
 
         with self.state_lock:
             self.conveyor_speed = speed_pct
@@ -573,74 +609,83 @@ class PiESP32Comm:
 
     def update_detection(self, class_id):
 
-        now = time.monotonic()
+        with self.state_lock:
+            if not self.detection_enabled or not self.system_running:
+                if (
+                    self.candidate_class is not None
+                    or self.object_confirmed
+                    or self.lost_start is not None
+                ):
+                    self._reset_detection_unlocked()
+                return
 
-        if class_id is None:
+            now = time.monotonic()
+
+            if class_id is None:
+
+                if self.object_confirmed:
+
+                    if self.lost_start is None:
+                        self.lost_start = now
+
+                    if now - self.lost_start >= LOST_TIMEOUT:
+                        self._reset_object()
+
+                else:
+                    self.candidate_class = None
+                    self.candidate_start = None
+
+                return
+
+            if class_id not in CLASS_NAMES:
+                return
+
+            self.lost_start = None
 
             if self.object_confirmed:
+                return
 
-                if self.lost_start is None:
-                    self.lost_start = now
+            if class_id != self.candidate_class:
 
-                if now - self.lost_start >= LOST_TIMEOUT:
-                    self._reset_object()
-
-            else:
-                self.candidate_class = None
-                self.candidate_start = None
-
-            return
-
-        if class_id not in CLASS_NAMES:
-            return
-
-        self.lost_start = None
-
-        if self.object_confirmed:
-            return
-
-        if class_id != self.candidate_class:
-
-            self.candidate_class = class_id
-            self.candidate_start = now
-
-            print(
-                f"[DETECT] Candidate: "
-                f"{CLASS_NAMES[class_id]}"
-            )
-
-            return
-
-        elapsed = now - self.candidate_start
-
-        if elapsed >= CONFIRM_TIME:
-
-            if self.send_object(class_id):
-
-                self.object_confirmed = True
-                self.sent_class = class_id
+                self.candidate_class = class_id
+                self.candidate_start = now
 
                 print(
-                    f"[CONFIRMED] "
-                    f"{CLASS_NAMES[class_id]} "
-                    f"after {elapsed:.2f}s"
+                    f"[DETECT] Candidate: "
+                    f"{CLASS_NAMES[class_id]}"
                 )
+
+                return
+
+            elapsed = now - self.candidate_start
+            should_confirm = elapsed >= CONFIRM_TIME
+
+        if should_confirm and self.send_object(class_id):
+            with self.state_lock:
+                if self.detection_enabled and self.system_running:
+                    self.object_confirmed = True
+                    self.sent_class = class_id
+                    print(
+                        f"[CONFIRMED] "
+                        f"{CLASS_NAMES[class_id]} "
+                        f"after {elapsed:.2f}s"
+                    )
 
     # --------------------------------------------------
     # RESET AFTER OBJECT LEAVES CAMERA
     # --------------------------------------------------
 
+    def _reset_detection_unlocked(self):
+        self.candidate_class = None
+        self.candidate_start = None
+        self.object_confirmed = False
+        self.sent_class = None
+        self.lost_start = None
+
     def _reset_object(self):
 
         print("[RESET] Previous object left detection zone")
-
-        self.candidate_class = None
-        self.candidate_start = None
-
-        self.object_confirmed = False
-        self.sent_class = None
-
-        self.lost_start = None
+        self._reset_detection_unlocked()
 
     # --------------------------------------------------
     # CLOSE USB

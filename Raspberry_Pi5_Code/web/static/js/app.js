@@ -1,5 +1,6 @@
 // app.js - Frontend thời gian thực cho Hệ Thống Phân Loại Vật Thể 3D
-// Hỗ trợ chạy trực tiếp trên Raspberry Pi 5 VÀ chạy trên GitHub Pages (Chế độ Demo + Kết nối Pi từ xa)
+// Hỗ trợ đăng nhập phân quyền (Khách chỉ xem / Quản trị điều khiển),
+// dừng/chạy băng tải, dừng/bật nhận diện độc lập, chạy trực tiếp trên Pi 5 & GitHub Pages.
 
 (function () {
     "use strict";
@@ -18,6 +19,13 @@
     };
     const DEMO_MAX_SPEED_MS = 0.20;
     const STORAGE_API_KEY = "pi_dashboard_api_base";
+    const STORAGE_TOKEN_KEY = "pi_dashboard_auth_token";
+    const STORAGE_DEMO_USER_KEY = "pi_dashboard_demo_user";
+
+    // Tài khoản mẫu chỉ dùng khi mở bản tĩnh Demo trên GitHub Pages (không có Backend Python)
+    const DEMO_ACCOUNTS = {
+        admin: "admin123",
+    };
 
     function normalizeBaseUrl(raw) {
         const trimmed = String(raw || "").trim();
@@ -74,6 +82,16 @@
         webText: document.getElementById("web-conn-text"),
         espBadge: document.getElementById("esp32-conn-badge"),
         espText: document.getElementById("esp32-conn-text"),
+        detectBadge: document.getElementById("detect-conn-badge"),
+        detectText: document.getElementById("detect-conn-text"),
+
+        authRoleBadge: document.getElementById("auth-role-badge"),
+        authRoleText: document.getElementById("auth-role-text"),
+        btnLogin: document.getElementById("btn-login"),
+        btnLogout: document.getElementById("btn-logout"),
+        guestBanner: document.getElementById("guest-banner"),
+        btnBannerLogin: document.getElementById("btn-banner-login"),
+
         btnServerCfg: document.getElementById("btn-server-cfg"),
         btnReset: document.getElementById("btn-reset"),
 
@@ -111,6 +129,14 @@
         speedPwmTag: document.getElementById("speed-pwm-tag"),
         speedStateLabel: document.getElementById("speed-state-label"),
         beltStripes: document.getElementById("belt-stripes"),
+
+        conveyorStatusText: document.getElementById("conveyor-status-text"),
+        btnConveyorStart: document.getElementById("btn-conveyor-start"),
+        btnConveyorStop: document.getElementById("btn-conveyor-stop"),
+        detectionStatusText: document.getElementById("detection-status-text"),
+        btnDetectionStart: document.getElementById("btn-detection-start"),
+        btnDetectionStop: document.getElementById("btn-detection-stop"),
+
         presetBtns: {
             slow: document.getElementById("preset-slow"),
             medium: document.getElementById("preset-medium"),
@@ -148,6 +174,30 @@
             document.getElementById("cyl-count-2"),
             document.getElementById("cyl-count-3"),
         ],
+
+        loginModal: document.getElementById("login-modal"),
+        loginForm: document.getElementById("login-form"),
+        loginUsername: document.getElementById("login-username"),
+        loginPassword: document.getElementById("login-password"),
+        btnTogglePw: document.getElementById("btn-toggle-pw"),
+        loginDemoHint: document.getElementById("login-demo-hint"),
+        loginError: document.getElementById("login-error"),
+        btnLoginClose: document.getElementById("btn-login-close"),
+        btnLoginCancel: document.getElementById("btn-login-cancel"),
+        btnLoginSubmit: document.getElementById("btn-login-submit"),
+    };
+
+    const protectedControls = Array.prototype.slice.call(
+        document.querySelectorAll('[data-requires-auth="true"]')
+    );
+    protectedControls.forEach((btn) => {
+        btn.dataset.origTitle = btn.getAttribute("title") || "";
+    });
+
+    const authState = {
+        authenticated: false,
+        username: null,
+        token: "",
     };
 
     let previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
@@ -162,8 +212,10 @@
         counts: { Cube: 0, Cuboid: 0, Cylinder: 0 },
         cylCounts: { 1: 0, 2: 0, 3: 0 },
         currentPwm: DEMO_SPEED_PRESETS.medium,
-        targetPwm: DEMO_SPEED_PRESETS.medium,
+        configuredPwm: DEMO_SPEED_PRESETS.medium,
         level: "medium",
+        running: true,
+        detectionEnabled: true,
         eventSeq: 0,
         lastRaw: null,
         recentEvents: [],
@@ -181,8 +233,252 @@
         if (toastTimer) clearTimeout(toastTimer);
         toastTimer = setTimeout(() => {
             els.toast.className = "toast";
-        }, 2800);
+        }, 3000);
     }
+
+    // ==================================================
+    // AUTHENTICATION & PERMISSION UI
+    // ==================================================
+
+    function buildAuthHeaders(extraHeaders) {
+        const headers = Object.assign({}, extraHeaders || {});
+        if (authState.token) {
+            headers["Authorization"] = "Bearer " + authState.token;
+        }
+        return headers;
+    }
+
+    function applyAuthUI() {
+        const isAuth = Boolean(authState.authenticated);
+
+        if (els.authRoleBadge && els.authRoleText) {
+            if (isAuth) {
+                els.authRoleBadge.className = "badge badge-operator";
+                els.authRoleText.textContent = "Tài khoản: " + (authState.username || "admin");
+            } else {
+                els.authRoleBadge.className = "badge badge-guest";
+                els.authRoleText.textContent = "Chế độ xem (Khách)";
+            }
+        }
+
+        if (els.btnLogin) {
+            els.btnLogin.style.display = isAuth ? "none" : "";
+        }
+        if (els.btnLogout) {
+            els.btnLogout.style.display = isAuth ? "" : "none";
+        }
+        if (els.guestBanner) {
+            els.guestBanner.style.display = isAuth ? "none" : "flex";
+        }
+
+        protectedControls.forEach((btn) => {
+            if (isAuth) {
+                btn.disabled = false;
+                btn.classList.remove("auth-locked");
+                btn.title = btn.dataset.origTitle || "";
+            } else {
+                btn.disabled = true;
+                btn.classList.add("auth-locked");
+                btn.title = "Chỉ người dùng đã đăng nhập mới được sử dụng chức năng này";
+            }
+        });
+    }
+
+    function openLoginModal() {
+        if (!els.loginModal) return;
+        if (els.loginError) {
+            els.loginError.style.display = "none";
+            els.loginError.textContent = "";
+        }
+        if (els.loginDemoHint) {
+            els.loginDemoHint.style.display = runtimeCfg.demoMode ? "block" : "none";
+        }
+        els.loginModal.classList.add("open");
+        els.loginModal.setAttribute("aria-hidden", "false");
+        setTimeout(() => {
+            if (els.loginUsername) els.loginUsername.focus();
+        }, 40);
+    }
+
+    function closeLoginModal() {
+        if (!els.loginModal) return;
+        els.loginModal.classList.remove("open");
+        els.loginModal.setAttribute("aria-hidden", "true");
+    }
+
+    function setLoggedOutState() {
+        authState.authenticated = false;
+        authState.username = null;
+        authState.token = "";
+        try {
+            sessionStorage.removeItem(STORAGE_TOKEN_KEY);
+            sessionStorage.removeItem(STORAGE_DEMO_USER_KEY);
+        } catch (_e) {}
+        applyAuthUI();
+    }
+
+    function handleUnauthorizedResponse(errMsg) {
+        setLoggedOutState();
+        openLoginModal();
+        showToast(
+            errMsg || "Vui lòng đăng nhập tài khoản để sử dụng chức năng điều khiển",
+            true
+        );
+    }
+
+    function requireAuthOrPrompt() {
+        if (authState.authenticated) return true;
+        openLoginModal();
+        showToast("Chỉ người dùng đã đăng nhập mới được điều khiển hệ thống", true);
+        return false;
+    }
+
+    async function restoreAuthSession() {
+        applyAuthUI();
+
+        if (runtimeCfg.demoMode) {
+            let savedUser = "";
+            try {
+                savedUser = sessionStorage.getItem(STORAGE_DEMO_USER_KEY) || "";
+            } catch (_e) {}
+            if (savedUser && Object.prototype.hasOwnProperty.call(DEMO_ACCOUNTS, savedUser)) {
+                authState.authenticated = true;
+                authState.username = savedUser;
+                authState.token = "demo-session";
+                applyAuthUI();
+            }
+            return;
+        }
+
+        let savedToken = "";
+        try {
+            savedToken = sessionStorage.getItem(STORAGE_TOKEN_KEY) || "";
+        } catch (_e) {}
+        if (!savedToken) return;
+
+        try {
+            const res = await fetch(apiUrl("/api/auth/me"), {
+                cache: "no-store",
+                headers: { Authorization: "Bearer " + savedToken },
+            });
+            if (!res.ok) {
+                setLoggedOutState();
+                return;
+            }
+            const data = await res.json();
+            if (data && data.authenticated && data.user) {
+                authState.authenticated = true;
+                authState.username = data.user.username || "admin";
+                authState.token = savedToken;
+                applyAuthUI();
+            } else {
+                setLoggedOutState();
+            }
+        } catch (_err) {
+            // Keep locked until server is reachable
+        }
+    }
+
+    async function handleLoginSubmit(evt) {
+        evt.preventDefault();
+        const username = String(els.loginUsername ? els.loginUsername.value : "").trim();
+        const password = String(els.loginPassword ? els.loginPassword.value : "");
+
+        if (!username || !password) {
+            if (els.loginError) {
+                els.loginError.textContent = "Vui lòng nhập đầy đủ tài khoản và mật khẩu.";
+                els.loginError.style.display = "block";
+            }
+            return;
+        }
+
+        if (runtimeCfg.demoMode) {
+            if (
+                Object.prototype.hasOwnProperty.call(DEMO_ACCOUNTS, username) &&
+                DEMO_ACCOUNTS[username] === password
+            ) {
+                authState.authenticated = true;
+                authState.username = username;
+                authState.token = "demo-session";
+                try {
+                    sessionStorage.setItem(STORAGE_DEMO_USER_KEY, username);
+                } catch (_e) {}
+                if (els.loginPassword) els.loginPassword.value = "";
+                applyAuthUI();
+                closeLoginModal();
+                showToast("✓ Đăng nhập thành công (" + username + ") — Đã mở khóa điều khiển", false);
+            } else if (els.loginError) {
+                els.loginError.textContent = "Sai tài khoản hoặc mật khẩu.";
+                els.loginError.style.display = "block";
+            }
+            return;
+        }
+
+        if (els.btnLoginSubmit) {
+            els.btnLoginSubmit.disabled = true;
+            els.btnLoginSubmit.textContent = "Đang kiểm tra...";
+        }
+
+        try {
+            const res = await fetch(apiUrl("/api/login"), {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ username: username, password: password }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+                if (els.loginError) {
+                    els.loginError.textContent = data.error || "Sai tài khoản hoặc mật khẩu.";
+                    els.loginError.style.display = "block";
+                }
+                return;
+            }
+
+            authState.authenticated = true;
+            authState.username = (data.user && data.user.username) || username;
+            authState.token = data.token || "";
+            try {
+                sessionStorage.setItem(STORAGE_TOKEN_KEY, authState.token);
+            } catch (_e) {}
+            if (els.loginPassword) els.loginPassword.value = "";
+            applyAuthUI();
+            closeLoginModal();
+            showToast(
+                "✓ Đăng nhập thành công (" + authState.username + ") — Đã mở khóa điều khiển",
+                false
+            );
+        } catch (_err) {
+            if (els.loginError) {
+                els.loginError.textContent = "Không thể kết nối tới Raspberry Pi Web Server.";
+                els.loginError.style.display = "block";
+            }
+        } finally {
+            if (els.btnLoginSubmit) {
+                els.btnLoginSubmit.disabled = false;
+                els.btnLoginSubmit.textContent = "Đăng nhập";
+            }
+        }
+    }
+
+    async function handleLogout() {
+        const currentToken = authState.token;
+        setLoggedOutState();
+
+        if (!runtimeCfg.demoMode && currentToken) {
+            try {
+                await fetch(apiUrl("/api/logout"), {
+                    method: "POST",
+                    headers: { Authorization: "Bearer " + currentToken },
+                });
+            } catch (_err) {}
+        }
+
+        showToast("Đã đăng xuất — Chuyển về chế độ chỉ xem (Khách)", false);
+    }
+
+    // ==================================================
+    // STATUS RENDERING
+    // ==================================================
 
     function setWebConnectionStatus(state) {
         els.webBadge.className = "badge";
@@ -253,6 +549,38 @@
             els.espText.textContent = "ESP32: Chờ kết nối";
         }
 
+        // Trạng thái nhận diện AI (Đang bật vs Đã dừng)
+        const detectionEnabled =
+            state.detection && typeof state.detection.enabled === "boolean"
+                ? state.detection.enabled
+                : typeof state.detection_enabled === "boolean"
+                ? state.detection_enabled
+                : true;
+
+        if (els.detectBadge && els.detectText) {
+            if (detectionEnabled) {
+                els.detectBadge.className = "badge badge-online";
+                els.detectText.textContent = "Nhận diện: Đang bật";
+            } else {
+                els.detectBadge.className = "badge badge-connecting";
+                els.detectText.textContent = "Nhận diện: Đã dừng";
+            }
+        }
+
+        if (els.detectionStatusText) {
+            els.detectionStatusText.className =
+                "ctrl-status " + (detectionEnabled ? "status-active" : "status-paused");
+            els.detectionStatusText.textContent = detectionEnabled
+                ? "Đang nhận diện"
+                : "Đã dừng nhận diện";
+        }
+        if (els.btnDetectionStart) {
+            els.btnDetectionStart.classList.toggle("is-current", detectionEnabled);
+        }
+        if (els.btnDetectionStop) {
+            els.btnDetectionStop.classList.toggle("is-current", !detectionEnabled);
+        }
+
         // Cập nhật nhãn m/s cho 3 nút tốc độ nếu server gửi cấu hình
         if (state.presets) {
             ["slow", "medium", "fast"].forEach((k) => {
@@ -297,7 +625,7 @@
             previousCounts[shape] = val;
         });
 
-        // 3. Tốc độ băng tải (m/s) & 3 mức Slow / Medium / Fast
+        // 3. Tốc độ băng tải (m/s), trạng thái chạy/dừng & 3 mức Slow / Medium / Fast
         const conveyor = state.conveyor || {};
         const speedPct = Math.max(0, Math.min(100, Number(conveyor.speed_percent || 0)));
         const targetPct = Number(conveyor.target_percent || 0);
@@ -305,6 +633,7 @@
         const maxMs = Number(conveyor.max_speed_ms || 0.20);
         const levelKey = conveyor.level || "medium";
         const levelLabel = LEVEL_LABELS[levelKey] || "Medium";
+        const conveyorRunning = Boolean(conveyor.running);
 
         els.speedValue.textContent = speedMs.toFixed(2);
         els.gaugeMaxLabel.textContent = maxMs.toFixed(2) + " m/s";
@@ -316,20 +645,47 @@
         els.speedPwmTag.textContent = `${levelLabel} • ${Math.round(speedPct)}% PWM`;
         setActivePresetButton(levelKey);
 
-        if (conveyor.running || speedPct > 0.2) {
+        if (els.btnConveyorStart) {
+            els.btnConveyorStart.classList.toggle("is-current", conveyorRunning);
+        }
+        if (els.btnConveyorStop) {
+            els.btnConveyorStop.classList.toggle("is-current", !conveyorRunning);
+        }
+
+        if (conveyorRunning || speedPct > 0.2) {
             els.modeBadge.className = "mode-badge mode-automatic";
-            els.modeBadge.textContent = "Đang chạy";
+            els.modeBadge.textContent = conveyorRunning ? "Đang chạy" : "Đang dừng...";
         } else {
             els.modeBadge.className = "mode-badge mode-stopped";
             els.modeBadge.textContent = "Đang dừng";
         }
 
-        if (speedPct <= 0.2) {
-            els.speedStateLabel.textContent = `Mức đã chọn: ${levelLabel} (${targetPct}% PWM)`;
+        if (els.conveyorStatusText) {
+            if (conveyorRunning) {
+                els.conveyorStatusText.className = "ctrl-status status-active";
+                els.conveyorStatusText.textContent = "Đang chạy";
+            } else if (speedPct > 0.2) {
+                els.conveyorStatusText.className = "ctrl-status status-paused";
+                els.conveyorStatusText.textContent = "Đang giảm tốc...";
+            } else {
+                els.conveyorStatusText.className = "ctrl-status status-stopped";
+                els.conveyorStatusText.textContent = "Đang dừng";
+            }
+        }
+
+        if (!conveyorRunning && speedPct <= 0.2) {
+            els.speedStateLabel.textContent = `Đã dừng • Mức chọn: ${levelLabel} (${targetPct}% PWM)`;
             els.beltStripes.style.animationPlayState = "paused";
+        } else if (!conveyorRunning && speedPct > 0.2) {
+            els.speedStateLabel.textContent = "Đang giảm tốc để dừng...";
+            const animDuration = Math.max(0.24, 1.55 - (speedPct / 100) * 1.25);
+            els.beltStripes.style.animationDuration = animDuration.toFixed(2) + "s";
+            els.beltStripes.style.animationPlayState = "running";
         } else {
             if (Math.abs(speedPct - targetPct) <= 1.2) {
-                els.speedStateLabel.textContent = "Đang chạy ổn định";
+                els.speedStateLabel.textContent = detectionEnabled
+                    ? "Đang chạy ổn định"
+                    : "Băng tải đang chạy (Đã dừng nhận diện)";
             } else if (speedPct < targetPct) {
                 els.speedStateLabel.textContent = "Đang tăng tốc...";
             } else {
@@ -390,6 +746,10 @@
             .replace(/"/g, "&quot;");
     }
 
+    // ==================================================
+    // CLIENT DEMO SIMULATION (STATIC GITHUB PAGES)
+    // ==================================================
+
     function buildDemoSnapshot() {
         const total =
             demoSim.counts.Cube + demoSim.counts.Cuboid + demoSim.counts.Cylinder;
@@ -402,14 +762,18 @@
             },
             conveyor: {
                 speed_percent: demoSim.currentPwm,
-                target_percent: demoSim.targetPwm,
+                target_percent: demoSim.configuredPwm,
                 speed_ms: pwmToMs(demoSim.currentPwm),
-                target_ms: pwmToMs(demoSim.targetPwm),
+                target_ms: pwmToMs(demoSim.configuredPwm),
                 max_speed_ms: DEMO_MAX_SPEED_MS,
                 level: demoSim.level,
-                mode: "automatic",
-                running: true,
+                mode: demoSim.running ? "automatic" : "stopped",
+                running: demoSim.running,
             },
+            detection: {
+                enabled: demoSim.detectionEnabled,
+            },
+            detection_enabled: demoSim.detectionEnabled,
             presets: {
                 slow: { pwm_percent: 50, speed_ms: pwmToMs(50) },
                 medium: { pwm_percent: 65, speed_ms: pwmToMs(65) },
@@ -438,9 +802,10 @@
         renderState(buildDemoSnapshot());
 
         setInterval(function () {
-            const diff = demoSim.targetPwm - demoSim.currentPwm;
+            const effectiveTarget = demoSim.running ? demoSim.configuredPwm : 0;
+            const diff = effectiveTarget - demoSim.currentPwm;
             if (Math.abs(diff) <= 2.5) {
-                demoSim.currentPwm = demoSim.targetPwm;
+                demoSim.currentPwm = effectiveTarget;
             } else if (diff > 0) {
                 demoSim.currentPwm = Math.round((demoSim.currentPwm + 2.5) * 10) / 10;
             } else {
@@ -448,7 +813,12 @@
             }
 
             demoSim.tick += 1;
-            if (demoSim.tick > 0 && demoSim.tick % 14 === 0) {
+            if (
+                demoSim.running &&
+                demoSim.detectionEnabled &&
+                demoSim.tick > 0 &&
+                demoSim.tick % 14 === 0
+            ) {
                 const picked = shapeDefs[Math.floor(Math.random() * shapeDefs.length)];
                 demoSim.counts[picked.name] += 1;
                 demoSim.cylCounts[picked.cyl] += 1;
@@ -478,18 +848,113 @@
         }, 250);
     }
 
+    // ==================================================
+    // PROTECTED CONTROL ACTIONS
+    // ==================================================
+
+    async function requestConveyorRunning(runningBool) {
+        if (!requireAuthOrPrompt()) return;
+
+        const targetRun = Boolean(runningBool);
+
+        if (runtimeCfg.demoMode) {
+            demoSim.running = targetRun;
+            renderState(buildDemoSnapshot());
+            showToast(
+                targetRun ? "✓ Đã khởi động băng tải" : "✓ Đã dừng băng tải",
+                false
+            );
+            return;
+        }
+
+        try {
+            const res = await fetch(apiUrl("/api/conveyor"), {
+                method: "POST",
+                headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ running: targetRun }),
+            });
+            const data = await res.json();
+            if (res.status === 401) {
+                handleUnauthorizedResponse(data.error);
+                return;
+            }
+            if (!res.ok) {
+                showToast(data.error || "Không thể điều khiển băng tải", true);
+                return;
+            }
+            if (data.state) {
+                renderState(data.state);
+            }
+            showToast(
+                targetRun ? "✓ Đã khởi động băng tải" : "✓ Đã dừng băng tải",
+                false
+            );
+        } catch (_err) {
+            showToast("Mất kết nối tới Raspberry Pi Web Server", true);
+        }
+    }
+
+    async function requestDetectionEnabled(enabledBool) {
+        if (!requireAuthOrPrompt()) return;
+
+        const targetEnabled = Boolean(enabledBool);
+
+        if (runtimeCfg.demoMode) {
+            demoSim.detectionEnabled = targetEnabled;
+            renderState(buildDemoSnapshot());
+            showToast(
+                targetEnabled
+                    ? "✓ Đã bật nhận diện vật thể AI"
+                    : "✓ Đã dừng nhận diện AI (Băng tải vẫn chạy bình thường)",
+                false
+            );
+            return;
+        }
+
+        try {
+            const res = await fetch(apiUrl("/api/detection"), {
+                method: "POST",
+                headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ enabled: targetEnabled }),
+            });
+            const data = await res.json();
+            if (res.status === 401) {
+                handleUnauthorizedResponse(data.error);
+                return;
+            }
+            if (!res.ok) {
+                showToast(data.error || "Không thể thay đổi trạng thái nhận diện", true);
+                return;
+            }
+            if (data.state) {
+                renderState(data.state);
+            }
+            showToast(
+                targetEnabled
+                    ? "✓ Đã bật nhận diện vật thể AI"
+                    : "✓ Đã dừng nhận diện AI (Băng tải vẫn chạy bình thường)",
+                false
+            );
+        } catch (_err) {
+            showToast("Mất kết nối tới Raspberry Pi Web Server", true);
+        }
+    }
+
     async function requestSpeedChange(level) {
+        if (!requireAuthOrPrompt()) return;
+
         setActivePresetButton(level);
 
         if (runtimeCfg.demoMode) {
             const pwm = DEMO_SPEED_PRESETS[level];
             if (!pwm) return;
             demoSim.level = level;
-            demoSim.targetPwm = pwm;
+            demoSim.configuredPwm = pwm;
             renderState(buildDemoSnapshot());
             const label = LEVEL_LABELS[level] || level;
+            const suffix = demoSim.running ? "" : " (Bấm 'Chạy băng tải' để khởi động)";
             showToast(
-                `✓ Đã chọn mức ${label}: ${pwmToMs(pwm).toFixed(2)} m/s (${pwm}% PWM)`,
+                `✓ Đã chọn mức ${label}: ${pwmToMs(pwm).toFixed(2)} m/s (${pwm}% PWM)${suffix}`,
                 false
             );
             return;
@@ -498,22 +963,90 @@
         try {
             const res = await fetch(apiUrl("/api/speed"), {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: buildAuthHeaders({ "Content-Type": "application/json" }),
                 body: JSON.stringify({ level: level }),
             });
             const data = await res.json();
+            if (res.status === 401) {
+                handleUnauthorizedResponse(data.error);
+                return;
+            }
             if (!res.ok) {
                 showToast(data.error || "Không thể đổi tốc độ băng tải", true);
                 return;
             }
             const label = LEVEL_LABELS[data.level] || level;
+            const suffix = data.running === false ? " (Bấm 'Chạy băng tải' để khởi động)" : "";
             showToast(
-                `✓ Đã chọn mức ${label}: ${Number(data.speed_ms).toFixed(2)} m/s (${data.pwm_percent}% PWM)`,
+                `✓ Đã chọn mức ${label}: ${Number(data.speed_ms).toFixed(2)} m/s (${data.pwm_percent}% PWM)${suffix}`,
                 false
             );
         } catch (_err) {
             showToast("Mất kết nối tới Raspberry Pi Web Server", true);
         }
+    }
+
+    // ==================================================
+    // EVENT LISTENERS & REALTIME CONNECTION
+    // ==================================================
+
+    if (els.btnLogin) {
+        els.btnLogin.addEventListener("click", openLoginModal);
+    }
+    if (els.btnBannerLogin) {
+        els.btnBannerLogin.addEventListener("click", openLoginModal);
+    }
+    if (els.btnLogout) {
+        els.btnLogout.addEventListener("click", handleLogout);
+    }
+    if (els.btnLoginClose) {
+        els.btnLoginClose.addEventListener("click", closeLoginModal);
+    }
+    if (els.btnLoginCancel) {
+        els.btnLoginCancel.addEventListener("click", closeLoginModal);
+    }
+    if (els.loginModal) {
+        els.loginModal.addEventListener("click", function (evt) {
+            if (evt.target === els.loginModal) {
+                closeLoginModal();
+            }
+        });
+    }
+    document.addEventListener("keydown", function (evt) {
+        if (evt.key === "Escape" && els.loginModal && els.loginModal.classList.contains("open")) {
+            closeLoginModal();
+        }
+    });
+    if (els.btnTogglePw && els.loginPassword) {
+        els.btnTogglePw.addEventListener("click", function () {
+            const isHidden = els.loginPassword.type === "password";
+            els.loginPassword.type = isHidden ? "text" : "password";
+            els.btnTogglePw.textContent = isHidden ? "Ẩn" : "Hiện";
+        });
+    }
+    if (els.loginForm) {
+        els.loginForm.addEventListener("submit", handleLoginSubmit);
+    }
+
+    if (els.btnConveyorStart) {
+        els.btnConveyorStart.addEventListener("click", function () {
+            requestConveyorRunning(true);
+        });
+    }
+    if (els.btnConveyorStop) {
+        els.btnConveyorStop.addEventListener("click", function () {
+            requestConveyorRunning(false);
+        });
+    }
+    if (els.btnDetectionStart) {
+        els.btnDetectionStart.addEventListener("click", function () {
+            requestDetectionEnabled(true);
+        });
+    }
+    if (els.btnDetectionStop) {
+        els.btnDetectionStop.addEventListener("click", function () {
+            requestDetectionEnabled(false);
+        });
     }
 
     ["slow", "medium", "fast"].forEach((lvl) => {
@@ -602,6 +1135,8 @@
     }
 
     els.btnReset.addEventListener("click", async function () {
+        if (!requireAuthOrPrompt()) return;
+
         if (!window.confirm("Bạn có chắc muốn đặt lại toàn bộ bộ đếm về 0?")) {
             return;
         }
@@ -618,9 +1153,16 @@
         }
 
         try {
-            const res = await fetch(apiUrl("/api/reset"), { method: "POST" });
+            const res = await fetch(apiUrl("/api/reset"), {
+                method: "POST",
+                headers: buildAuthHeaders(),
+            });
+            const payload = await res.json();
+            if (res.status === 401) {
+                handleUnauthorizedResponse(payload.error);
+                return;
+            }
             if (res.ok) {
-                const payload = await res.json();
                 previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
                 renderState(payload.state);
                 showToast("✓ Đã đặt lại bộ đếm sản lượng về 0", false);
@@ -629,6 +1171,8 @@
             showToast("Không thể kết nối tới Server để đặt lại bộ đếm", true);
         }
     });
+
+    restoreAuthSession();
 
     if (runtimeCfg.demoMode) {
         startClientDemoSimulation();

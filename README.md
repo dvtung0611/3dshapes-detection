@@ -1,6 +1,6 @@
 # Hệ Thống Phân Loại Vật Thể 3D Tự Động (Raspberry Pi 5 + ESP32-S3 + Web Dashboard)
 
-Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình **YOLO11n-seg (NCNN)** để nhận diện thời gian thực 3 loại khối 3D (**Cuboid**, **Cube**, **Cylinder**), truyền lệnh qua cáp **USB OTG** xuống **ESP32-S3** điều khiển băng tải PWM và 3 xilanh khí nén đẩy vật vào đúng khay hàng, đồng thời cung cấp **Web Dashboard** để giám sát sản lượng và điều chỉnh tốc độ băng tải từ xa.
+Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình **YOLO11n-seg (NCNN)** để nhận diện thời gian thực 3 loại khối 3D (**Cuboid**, **Cube**, **Cylinder**), truyền lệnh qua cáp **USB OTG** xuống **ESP32-S3** điều khiển băng tải PWM và 3 xilanh khí nén đẩy vật vào đúng khay hàng, đồng thời cung cấp **Web Dashboard** có **đăng nhập phân quyền** (người ngoài chỉ xem, tài khoản hợp lệ mới được điều khiển chạy/dừng băng tải, bật/dừng nhận diện độc lập, chỉnh tốc độ và đặt lại bộ đếm).
 
 ---
 
@@ -22,6 +22,34 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 
 > *(\*) Vận tốc `m/s` được tính từ hằng số `MAX_SPEED_AT_100_PWM_MS = 0.20` (tức `0.20 m/s` ở 100% PWM). Xem **Mục 7** bên dưới nếu muốn hiệu chỉnh theo số đo thực tế của băng tải.*
 
+### Phân quyền đăng nhập & các chức năng điều khiển trên Web Dashboard
+| Quyền truy cập | Quyền hạn trên giao diện & API |
+| :--- | :--- |
+| **Người ngoài (Khách — Chưa đăng nhập)** | **Chỉ được xem trực tiếp (`Chế độ xem`)**: theo dõi số lượng `Cuboid / Cube / Cylinder`, vận tốc băng tải (`m/s`), trạng thái băng tải, trạng thái nhận diện AI, đèn `Xilanh 1/2/3` và nhật ký đẩy hàng. Mọi nút điều khiển đều bị khóa trên Web và bị chặn `401 Unauthorized` tại Backend API. |
+| **Người dùng có tài khoản (Đã đăng nhập)** | **Được phép sử dụng toàn bộ chức năng điều khiển**:<br>• **Chạy băng tải / Dừng băng tải**: khởi động hoặc dừng an toàn băng tải từ xa.<br>• **Bật nhận diện / Dừng nhận diện**: tạm dừng nhận diện vật thể AI **mà băng tải vẫn chạy bình thường**, hoặc bật nhận diện trở lại.<br>• **Chỉnh tốc độ**: chuyển đổi 3 mức `Slow / Medium / Fast`.<br>• **Đặt lại bộ đếm**: xóa số lượng đã đếm về `0`. |
+
+* **Tài khoản điều khiển mặc định:**
+  * **Tài khoản:** `admin`
+  * **Mật khẩu:** `admin123`
+* **Cách đổi mật khẩu hoặc thêm tài khoản riêng trên Raspberry Pi 5:**
+  1. **Cách 1 (Biến môi trường):** Đặt biến `WEB_ADMIN_USER` và `WEB_ADMIN_PASS` trước khi chạy:
+     ```bash
+     export WEB_ADMIN_USER="admin"
+     export WEB_ADMIN_PASS="mat_khau_cua_ban"
+     python realtime_detectionv2.py
+     ```
+  2. **Cách 2 (Cờ dòng lệnh khi chạy `web/server.py`):**
+     ```bash
+     python web/server.py --auth-user admin --auth-pass mat_khau_cua_ban
+     ```
+  3. **Cách 3 (Nhiều tài khoản qua file `Raspberry_Pi5_Code/web/users.json`):** Tạo file `web/users.json` (đã được thêm vào `.gitignore` để không lộ mật khẩu khi `git push`):
+     ```json
+     [
+       {"username": "admin", "password": "mat_khau_admin", "role": "admin"},
+       {"username": "kythuat1", "password": "mat_khau_1", "role": "operator"}
+     ]
+     ```
+
 ---
 
 ## 2. Cấu trúc thư mục
@@ -38,11 +66,11 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 │   ├── realtime_detectionv2.py    # Chương trình chính: Camera + YOLO + ESP32 + Web Server
 │   ├── test_pi_esp32_usb.py       # Công cụ test nhanh lệnh USB & Web bằng bàn phím
 │   └── web/                       # Web Server theo dõi & điều khiển từ xa (Không cần cài thêm thư viện)
-│       ├── server.py              # Backend HTTP + REST API + Server-Sent Events (SSE) + CORS
-│       ├── templates/index.html   # Giao diện trang chủ Dashboard
+│       ├── server.py              # Backend HTTP + Đăng nhập PBKDF2/Token + REST API + SSE + CORS
+│       ├── templates/index.html   # Giao diện trang chủ Dashboard + Hộp thoại đăng nhập
 │       └── static/
 │           ├── css/style.css      # Giao diện Dark SCADA hiện đại, tương thích điện thoại & máy tính
-│           └── js/app.js          # Xử lý thời gian thực, chỉnh tốc độ & hỗ trợ chế độ Demo GitHub Pages
+│           └── js/app.js          # Phân quyền Khách/Quản trị, chạy/dừng băng tải, bật/dừng nhận diện & chỉnh tốc độ
 └── README.md                      # Tài liệu hướng dẫn vận hành này
 ```
 
@@ -83,7 +111,8 @@ python realtime_detectionv2.py
   http://<IP-cua-Pi>:8080
   ```
   *(Ví dụ: `http://192.168.12.39:8080`)*
-* Đưa vật mẫu vào trước Camera để kiểm tra bộ đếm `Cuboid / Cube / Cylinder` tăng số, và bấm thử 3 nút **Slow / Medium / Fast** để kiểm tra đồng hồ tốc độ `m/s`.
+* Khi chưa đăng nhập, bạn ở **Chế độ xem (Khách)** để quan sát số đếm `Cuboid / Cube / Cylinder` khi đưa vật mẫu vào trước Camera.
+* Nhấn nút **Đăng nhập** (mặc định `admin` / `admin123`) để mở khóa các nút **Chạy băng tải / Dừng băng tải**, **Bật nhận diện / Dừng nhận diện** (dừng AI nhưng băng tải vẫn chạy bình thường), **Slow / Medium / Fast** và **Đặt lại bộ đếm**.
 
 > **Mẹo:** Nếu bạn muốn xem thử giao diện Web ngay lập tức mà **không cần bật cả Camera**, chỉ cần chạy:
 > ```bash
@@ -151,7 +180,7 @@ python realtime_detectionv2.py
    [WEB] Dashboard đang chạy tại: http://192.168.x.x:8080
    [USB] Connected to ESP32 on /dev/ttyACM0
    ```
-2. Nhấn **nút START (`GPIO 6`)** trên tủ điện băng tải. Băng tải sẽ tăng tốc êm lên mức mặc định **Medium (`65% PWM`)**.
+2. Nhấn **nút START (`GPIO 6`)** trên tủ điện băng tải **hoặc** đăng nhập trên Web Dashboard và nhấn nút **Chạy băng tải**. Băng tải sẽ tăng tốc êm lên mức mặc định **Medium (`65% PWM`)**.
 
 ---
 
@@ -161,11 +190,15 @@ python realtime_detectionv2.py
    ```text
    http://<IP-cua-Pi>:8080
    ```
-2. Trên giao diện Web bạn có thể:
-   * Xem trực tiếp **số lượng `Cuboid`, `Cube`, `Cylinder` đã được đẩy vào khay** (chỉ tăng khi xilanh thực sự kích hoạt đẩy vật và ESP32 gửi phản hồi về Pi).
-   * Theo dõi **vận tốc băng tải hiện tại (`m/s`)** và bấm chuyển đổi tức thì giữa 3 mức **Slow (`0.10 m/s`)**, **Medium (`0.13 m/s`)**, **Fast (`0.16 m/s`)**.
-   * Xem đèn trạng thái `Xilanh 1, 2, 3`, chuỗi phản hồi gốc từ ESP32 và nhật ký thời gian đẩy hàng.
-   * Bấm **Đặt lại bộ đếm** khi bắt đầu mẻ hàng mới.
+2. **Với người ngoài (chưa đăng nhập):**
+   * Xem trực tiếp **số lượng `Cuboid`, `Cube`, `Cylinder` đã được đẩy vào khay**, đồng hồ vận tốc băng tải (`m/s`), trạng thái nhận diện AI, đèn `Xilanh 1, 2, 3` và nhật ký thời gian đẩy hàng.
+   * Không thể bấm bất kỳ nút điều khiển nào.
+3. **Với người vận hành (sau khi bấm `Đăng nhập` bằng tài khoản/mật khẩu):**
+   * **Dừng băng tải / Chạy băng tải:** Dừng khẩn cấp hoặc khởi động lại băng tải ngay từ trình duyệt (đồng bộ 2 chiều với nút cứng `START`/`STOP` trên tủ điện).
+   * **Dừng nhận diện / Bật nhận diện:** Tạm ngắt quá trình nhận diện vật thể YOLO trên Pi **trong khi băng tải vẫn chạy bình thường**, và bật lại bất cứ lúc nào.
+   * **Chỉnh tốc độ băng tải:** Chuyển đổi tức thì giữa 3 mức **Slow (`0.10 m/s`)**, **Medium (`0.13 m/s`)**, **Fast (`0.16 m/s`)**.
+   * **Đặt lại bộ đếm:** Xóa bộ đếm sản lượng về `0` khi bắt đầu mẻ hàng mới.
+   * Nhấn **Đăng xuất** sau khi vận hành xong để khóa lại về chế độ chỉ xem.
 
 ---
 
@@ -191,7 +224,8 @@ Dự án đã tích hợp sẵn workflow GitHub Actions (`.github/workflows/depl
 Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không chạy trực tiếp file Python `server.py`), giao diện trên GitHub Pages hỗ trợ linh hoạt 2 chế độ:
 
 * **Chế độ A — Xem Demo trực tiếp trên trình duyệt (Mặc định ngay khi mở link):**
-  * Tự động kích hoạt nhãn **`Web: Demo (GitHub Pages)`**, mô phỏng thời gian thực vật thể `Cuboid / Cube / Cylinder` đi qua 3 xilanh, sáng đèn `Y/N`, tăng sản lượng và cho phép bấm thử 3 mức tốc độ **Slow / Medium / Fast** cũng như **Đặt lại bộ đếm** mà không cần cắm phần cứng.
+  * Tự động kích hoạt nhãn **`Web: Demo (GitHub Pages)`**, mô phỏng thời gian thực vật thể `Cuboid / Cube / Cylinder` đi qua 3 xilanh ở **Chế độ xem (Khách)**.
+  * Bấm **Đăng nhập** (tài khoản mẫu `admin` / `admin123`) để thử nghiệm đầy đủ các nút **Dừng băng tải / Chạy băng tải**, **Dừng nhận diện / Bật nhận diện**, **Slow / Medium / Fast** và **Đặt lại bộ đếm** ngay trên trình duyệt mà không cần phần cứng.
 * **Chế độ B — Kết nối điều khiển Raspberry Pi 5 thật từ xa qua Internet (4G / khác mạng Wi-Fi):**
   1. Cài đặt công cụ `cloudflared` (Cloudflare Tunnel miễn phí, không cần mở port modem) trên Raspberry Pi 5 (chỉ cần cài 1 lần):
      ```bash
@@ -212,12 +246,13 @@ Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không ch
 
 ---
 
-## 6. Tóm tắt giao thức USB giữa Raspberry Pi 5 và ESP32-S3
+## 6. Tóm tắt giao thức USB & REST API
 
+### Giao thức USB giữa Raspberry Pi 5 và ESP32-S3
 * **Từ Raspberry Pi 5 gửi xuống ESP32-S3:**
   * Báo phát hiện vật mới: `{"event":"new_object","class_id":"0"}` (`"0"`=Cuboid, `"1"`=Cube, `"2"`=Cylinder)
   * Đổi mức tốc độ băng tải: `{"event":"set_speed","level":"fast","speed":80}` (`slow`=50, `medium`=65, `fast`=80)
-  * Chạy / dừng từ xa (tùy chọn): `{"event":"set_state","running":true}`
+  * Chạy / dừng băng tải từ xa: `{"event":"set_state","running":true}` hoặc `{"event":"set_state","running":false}`
 * **Từ ESP32-S3 phản hồi lên Raspberry Pi 5:**
   * Xác nhận lệnh nhận được: `ACK:<chuỗi_json>`
   * Xác nhận xilanh vừa đẩy vật vào khay:
@@ -228,6 +263,19 @@ Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không ch
     ```json
     {"event":"telemetry","speed":65.0,"target_speed":65,"mode":"automatic","running":true}
     ```
+
+### Các REST API chính của Web Server (`web/server.py`)
+* **Công khai (Ai cũng xem được):**
+  * `GET /api/status` — Trạng thái hiện tại (sản lượng, băng tải, trạng thái nhận diện, xilanh, sự kiện).
+  * `GET /api/events` — Luồng Server-Sent Events (SSE) cập nhật thời gian thực.
+  * `GET /api/auth/me` — Kiểm tra phiên đăng nhập hiện tại.
+  * `POST /api/login` — Đăng nhập nhận Bearer Token (`{"username":"...","password":"..."}`).
+  * `POST /api/logout` — Đăng xuất và hủy phiên.
+* **Yêu cầu xác thực (`Authorization: Bearer <token>`, trả `401` nếu chưa đăng nhập):**
+  * `POST /api/conveyor` — Chạy / dừng băng tải (`{"running": false}` hoặc `{"running": true}`).
+  * `POST /api/detection` — Dừng / bật nhận diện AI độc lập (`{"enabled": false}` hoặc `{"enabled": true}`).
+  * `POST /api/speed` — Đổi mức tốc độ băng tải (`{"level": "slow" | "medium" | "fast"}`).
+  * `POST /api/reset` — Đặt lại bộ đếm sản lượng về `0`.
 
 ---
 

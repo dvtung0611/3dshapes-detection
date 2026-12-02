@@ -25,3 +25,6 @@ yolo11n-seg.pt
 Thumbs.db
 .vscode/
 .idea/
+
+# Local custom credentials file (do not commit private passwords)
+Raspberry_Pi5_Code/web/users.json

@@ -36,15 +36,46 @@
                         <span class="dot"></span>
                         <span id="esp32-conn-text">ESP32: Chờ kết nối</span>
                     </span>
+                    <span id="detect-conn-badge" class="badge badge-online">
+                        <span class="dot"></span>
+                        <span id="detect-conn-text">Nhận diện: Đang bật</span>
+                    </span>
                 </div>
+
+                <div class="auth-bar">
+                    <span id="auth-role-badge" class="badge badge-guest">
+                        <span id="auth-role-text">Chế độ xem (Khách)</span>
+                    </span>
+                    <button id="btn-login" class="btn-auth-login" type="button">
+                        Đăng nhập
+                    </button>
+                    <button id="btn-logout" class="btn-auth-logout" type="button" style="display: none;">
+                        Đăng xuất
+                    </button>
+                </div>
+
                 <button id="btn-server-cfg" class="btn-server-cfg" type="button" style="display: none;" title="Kết nối tới Raspberry Pi Web Server thật (qua HTTPS Tunnel) hoặc dùng chế độ Demo">
                     Kết nối Pi thật
                 </button>
-                <button id="btn-reset" class="btn-reset" type="button" title="Đặt lại số lượng đã đếm về 0">
+                <button id="btn-reset" class="btn-reset" type="button" data-requires-auth="true" title="Đặt lại số lượng đã đếm về 0">
                     Đặt lại bộ đếm
                 </button>
             </div>
         </header>
+
+        <!-- VIEW-ONLY NOTICE FOR GUESTS -->
+        <div id="guest-banner" class="guest-banner" role="region" aria-label="Thông báo quyền truy cập">
+            <div class="guest-banner-text">
+                <span class="guest-lock-badge">CHỈ XEM</span>
+                <span>
+                    Bạn đang truy cập với tư cách <strong>Khách</strong> (chỉ xem trực tiếp thông số).
+                    Đăng nhập tài khoản để điều khiển băng tải, bật/dừng nhận diện và đặt lại bộ đếm.
+                </span>
+            </div>
+            <button id="btn-banner-login" type="button" class="btn-banner-login">
+                Đăng nhập điều khiển
+            </button>
+        </div>
 
         <!-- MAIN GRID -->
         <main class="dashboard-grid">
@@ -132,12 +163,12 @@
                 </div>
             </section>
 
-            <!-- SECTION 2: CONVEYOR SPEED (m/s) & 3-LEVEL CONTROL -->
+            <!-- SECTION 2: CONVEYOR SPEED (m/s), CONVEYOR STOP/RUN & DETECTION STOP/RUN -->
             <section class="panel speed-panel" aria-labelledby="speed-heading">
                 <div class="panel-header">
                     <div>
-                        <h2 id="speed-heading">Tốc Độ Băng Tải</h2>
-                        <p class="panel-desc">Đơn vị vận tốc thực tế (m/s) &bull; 3 mức điều chỉnh</p>
+                        <h2 id="speed-heading">Điều Khiển Băng Tải &amp; Nhận Diện</h2>
+                        <p class="panel-desc">Vận tốc thực tế (m/s) &bull; Điều khiển băng tải &amp; AI độc lập</p>
                     </div>
                     <span id="mode-badge" class="mode-badge mode-stopped">Đang dừng</span>
                 </div>
@@ -190,21 +221,59 @@
                     <div class="roller"></div>
                 </div>
 
+                <!-- CONVEYOR START/STOP & DETECTION START/STOP CONTROLS -->
+                <div class="operation-controls">
+                    <div class="ctrl-group">
+                        <div class="ctrl-group-header">
+                            <span class="ctrl-group-title">Vận hành băng tải</span>
+                            <span id="conveyor-status-text" class="ctrl-status status-stopped">Đang dừng</span>
+                        </div>
+                        <div class="ctrl-btn-pair" role="group" aria-label="Điều khiển chạy hoặc dừng băng tải">
+                            <button type="button" id="btn-conveyor-start" class="ctrl-btn ctrl-btn-run" data-requires-auth="true" title="Khởi động băng tải">
+                                <span class="ctrl-icon" aria-hidden="true">&#9654;</span>
+                                <span>Chạy băng tải</span>
+                            </button>
+                            <button type="button" id="btn-conveyor-stop" class="ctrl-btn ctrl-btn-stop is-current" data-requires-auth="true" title="Dừng băng tải an toàn">
+                                <span class="ctrl-icon" aria-hidden="true">&#9632;</span>
+                                <span>Dừng băng tải</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="ctrl-group">
+                        <div class="ctrl-group-header">
+                            <span class="ctrl-group-title">Nhận diện vật thể AI</span>
+                            <span id="detection-status-text" class="ctrl-status status-active">Đang nhận diện</span>
+                        </div>
+                        <div class="ctrl-btn-pair" role="group" aria-label="Điều khiển bật hoặc dừng nhận diện">
+                            <button type="button" id="btn-detection-start" class="ctrl-btn ctrl-btn-run is-current" data-requires-auth="true" title="Bật nhận diện vật thể 3D">
+                                <span class="ctrl-icon" aria-hidden="true">&#9654;</span>
+                                <span>Bật nhận diện</span>
+                            </button>
+                            <button type="button" id="btn-detection-stop" class="ctrl-btn ctrl-btn-pause" data-requires-auth="true" title="Dừng nhận diện nhưng vẫn giữ băng tải chạy bình thường">
+                                <span class="ctrl-icon" aria-hidden="true">&#10074;&#10074;</span>
+                                <span>Dừng nhận diện</span>
+                            </button>
+                        </div>
+                        <p class="ctrl-hint">Khi bấm <strong>Dừng nhận diện</strong>, băng tải vẫn chạy bình thường.</p>
+                    </div>
+                </div>
+
                 <!-- 3 SPEED PRESET BUTTONS -->
                 <div class="speed-presets-block">
                     <div class="presets-title">Chọn mức tốc độ băng tải</div>
                     <div class="speed-presets" role="group" aria-label="Chọn mức tốc độ băng tải">
-                        <button type="button" class="preset-btn" data-level="slow" id="preset-slow">
+                        <button type="button" class="preset-btn" data-level="slow" id="preset-slow" data-requires-auth="true" title="Tốc độ chậm (50% PWM)">
                             <span class="preset-name">Slow</span>
                             <span class="preset-ms" id="preset-slow-ms">0.10 m/s</span>
                             <span class="preset-pwm">50% PWM</span>
                         </button>
-                        <button type="button" class="preset-btn active" data-level="medium" id="preset-medium">
+                        <button type="button" class="preset-btn active" data-level="medium" id="preset-medium" data-requires-auth="true" title="Tốc độ trung bình (65% PWM)">
                             <span class="preset-name">Medium</span>
                             <span class="preset-ms" id="preset-medium-ms">0.13 m/s</span>
                             <span class="preset-pwm">65% PWM</span>
                         </button>
-                        <button type="button" class="preset-btn" data-level="fast" id="preset-fast">
+                        <button type="button" class="preset-btn" data-level="fast" id="preset-fast" data-requires-auth="true" title="Tốc độ nhanh (80% PWM)">
                             <span class="preset-name">Fast</span>
                             <span class="preset-ms" id="preset-fast-ms">0.16 m/s</span>
                             <span class="preset-pwm">80% PWM</span>
@@ -265,6 +334,65 @@
                 </div>
             </section>
         </main>
+    </div>
+
+    <!-- LOGIN MODAL -->
+    <div id="login-modal" class="modal-overlay" aria-hidden="true">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="login-modal-title">
+            <div class="modal-header">
+                <div>
+                    <h2 id="login-modal-title">Đăng Nhập Tài Khoản Điều Khiển</h2>
+                    <p class="modal-subtitle">Chỉ người dùng có tài khoản mới được phép điều khiển hệ thống</p>
+                </div>
+                <button type="button" id="btn-login-close" class="modal-close" aria-label="Đóng hộp thoại">&times;</button>
+            </div>
+
+            <form id="login-form" autocomplete="on">
+                <div class="form-field">
+                    <label for="login-username">Tài khoản</label>
+                    <input
+                        type="text"
+                        id="login-username"
+                        name="username"
+                        placeholder="Nhập tài khoản..."
+                        autocomplete="username"
+                        required
+                    />
+                </div>
+
+                <div class="form-field">
+                    <label for="login-password">Mật khẩu</label>
+                    <div class="password-input-wrap">
+                        <input
+                            type="password"
+                            id="login-password"
+                            name="password"
+                            placeholder="Nhập mật khẩu..."
+                            autocomplete="current-password"
+                            required
+                        />
+                        <button type="button" id="btn-toggle-pw" class="btn-toggle-pw" title="Hiện hoặc ẩn mật khẩu">
+                            Hiện
+                        </button>
+                    </div>
+                </div>
+
+                <p id="login-demo-hint" class="login-demo-hint" style="display: none;">
+                    Chế độ Demo GitHub Pages — Tài khoản mẫu: <code>admin</code> / <code>admin123</code>
+                </p>
+
+                <div id="login-error" class="login-error" role="alert" style="display: none;"></div>
+
+                <div class="modal-actions">
+                    <button type="button" id="btn-login-cancel" class="btn-modal-secondary">
+                        Chỉ xem (Khách)
+                    </button>
+                    <button type="submit" id="btn-login-submit" class="btn-modal-primary">
+                        Đăng nhập
+                    </button>
+                </div>
+            </form>
+        </div>
     </div>
 
     <script src="static/js/app.js"></script>

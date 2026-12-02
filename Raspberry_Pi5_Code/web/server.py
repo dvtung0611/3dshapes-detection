@@ -3,6 +3,8 @@
 import argparse
 from collections import deque
 from datetime import datetime
+import hashlib
+import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -11,6 +13,7 @@ import os
 from pathlib import Path
 import queue
 import random
+import secrets
 import socket
 import sys
 import threading
@@ -22,10 +25,19 @@ import urllib.request
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
+USERS_FILE = BASE_DIR / "users.json"
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8080
 ESP32_STALE_SECONDS = 5.0
+
+# Thông tin tài khoản quản trị mặc định (có thể ghi đè qua biến môi trường, users.json hoặc cờ CLI)
+DEFAULT_ADMIN_USER = os.environ.get("WEB_ADMIN_USER", "admin")
+DEFAULT_ADMIN_PASS = os.environ.get("WEB_ADMIN_PASS", "admin123")
+SESSION_TTL_SECONDS = 12 * 3600
+LOGIN_MAX_FAILURES = 10
+LOGIN_WINDOW_SECONDS = 60.0
+PBKDF2_ITERATIONS = 120_000
 
 # 3 mức tốc độ băng tải cố định (% PWM) và hệ số quy đổi m/s
 SPEED_PRESETS = {
@@ -59,6 +71,163 @@ def get_local_ip():
         sock.close()
 
 
+class AuthManager:
+    """Quản lý đăng nhập tài khoản/mật khẩu và phiên điều khiển (Thread-safe)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._users = {}
+        self._sessions = {}
+        self._failed_attempts = {}
+        self.reload_users()
+
+    def _hash_password(self, password, salt):
+        return hashlib.pbkdf2_hmac(
+            "sha256",
+            str(password).encode("utf-8"),
+            salt,
+            PBKDF2_ITERATIONS,
+        )
+
+    def _register_user_unlocked(self, username, password, role="admin"):
+        uname = str(username or "").strip()
+        if not uname or password is None:
+            return
+        salt = secrets.token_bytes(16)
+        pw_hash = self._hash_password(password, salt)
+        self._users[uname] = {
+            "username": uname,
+            "role": str(role or "admin"),
+            "salt": salt,
+            "pw_hash": pw_hash,
+        }
+
+    def reload_users(self, override_user=None, override_pass=None):
+        with self._lock:
+            self._users.clear()
+
+            # 1. Nạp tài khoản mặc định / biến môi trường
+            admin_user = override_user if override_user else DEFAULT_ADMIN_USER
+            admin_pass = override_pass if override_pass is not None else DEFAULT_ADMIN_PASS
+            self._register_user_unlocked(admin_user, admin_pass, role="admin")
+
+            # 2. Nạp thêm danh sách tài khoản từ web/users.json (nếu có)
+            if USERS_FILE.is_file():
+                try:
+                    raw = json.loads(USERS_FILE.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        for uname, pw in raw.items():
+                            if isinstance(pw, dict):
+                                self._register_user_unlocked(
+                                    uname,
+                                    pw.get("password"),
+                                    role=pw.get("role", "operator"),
+                                )
+                            else:
+                                self._register_user_unlocked(uname, pw, role="operator")
+                    elif isinstance(raw, list):
+                        for item in raw:
+                            if isinstance(item, dict):
+                                self._register_user_unlocked(
+                                    item.get("username"),
+                                    item.get("password"),
+                                    role=item.get("role", "operator"),
+                                )
+                except Exception as err:
+                    print(f"[AUTH WARN] Không thể đọc {USERS_FILE}: {err}")
+
+    def _cleanup_unlocked(self, now):
+        expired_tokens = [
+            tok for tok, sess in self._sessions.items()
+            if sess["expires_at"] <= now
+        ]
+        for tok in expired_tokens:
+            self._sessions.pop(tok, None)
+
+        stale_ips = []
+        for ip, timestamps in self._failed_attempts.items():
+            while timestamps and (now - timestamps[0]) > LOGIN_WINDOW_SECONDS:
+                timestamps.popleft()
+            if not timestamps:
+                stale_ips.append(ip)
+        for ip in stale_ips:
+            self._failed_attempts.pop(ip, None)
+
+    def authenticate(self, username, password, client_ip="unknown"):
+        uname = str(username or "").strip()
+        pw = str(password or "")
+        now = time.time()
+
+        with self._lock:
+            self._cleanup_unlocked(now)
+
+            attempts = self._failed_attempts.get(client_ip)
+            if attempts and len(attempts) >= LOGIN_MAX_FAILURES:
+                return (
+                    None,
+                    "Nhập sai quá nhiều lần. Vui lòng đợi 1 phút rồi thử lại.",
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                )
+
+            user_rec = self._users.get(uname)
+            valid = False
+            if user_rec is not None:
+                candidate_hash = self._hash_password(pw, user_rec["salt"])
+                valid = hmac.compare_digest(candidate_hash, user_rec["pw_hash"])
+
+            if not valid:
+                if client_ip not in self._failed_attempts:
+                    self._failed_attempts[client_ip] = deque()
+                self._failed_attempts[client_ip].append(now)
+                return (
+                    None,
+                    "Sai tài khoản hoặc mật khẩu",
+                    HTTPStatus.UNAUTHORIZED,
+                )
+
+            self._failed_attempts.pop(client_ip, None)
+            token = secrets.token_urlsafe(32)
+            session_user = {
+                "username": user_rec["username"],
+                "role": user_rec["role"],
+            }
+            self._sessions[token] = {
+                "user": session_user,
+                "expires_at": now + SESSION_TTL_SECONDS,
+            }
+
+            return (
+                {
+                    "token": token,
+                    "user": session_user,
+                    "expires_in": SESSION_TTL_SECONDS,
+                },
+                None,
+                HTTPStatus.OK,
+            )
+
+    def verify_token(self, token):
+        tok = str(token or "").strip()
+        if not tok:
+            return None
+        now = time.time()
+        with self._lock:
+            sess = self._sessions.get(tok)
+            if sess is None:
+                return None
+            if sess["expires_at"] <= now:
+                self._sessions.pop(tok, None)
+                return None
+            return dict(sess["user"])
+
+    def revoke_token(self, token):
+        tok = str(token or "").strip()
+        if not tok:
+            return
+        with self._lock:
+            self._sessions.pop(tok, None)
+
+
 class SystemStateStore:
     """Lưu trữ trạng thái thời gian thực (Thread-safe) và phát sự kiện SSE."""
 
@@ -82,6 +251,7 @@ class SystemStateStore:
             "mode": "stopped",
             "running": False,
         }
+        self._detection_enabled = True
         self._cylinders = {
             "xilanh1": {
                 "push_count": 0,
@@ -100,7 +270,15 @@ class SystemStateStore:
             },
         }
         self._speed_handler = None
+        self._conveyor_handler = None
+        self._detection_handler = None
+        self._reset_handler = None
+
         self._pending_bridge_speed_level = None
+        self._pending_bridge_conveyor_running = None
+        self._pending_bridge_detection_enabled = None
+        self._pending_bridge_reset = False
+
         self._esp32_connected = False
         self._esp32_virtual = False
         self._last_esp32_seen = 0.0
@@ -112,6 +290,21 @@ class SystemStateStore:
         """Đăng ký hàm gửi lệnh chỉnh tốc độ băng tải xuống ESP32 (hoặc Virtual ESP32)."""
         with self._lock:
             self._speed_handler = handler
+
+    def set_conveyor_handler(self, handler):
+        """Đăng ký hàm chạy / dừng băng tải xuống ESP32 (hoặc Virtual ESP32)."""
+        with self._lock:
+            self._conveyor_handler = handler
+
+    def set_detection_handler(self, handler):
+        """Đăng ký hàm bật / dừng nhận diện vật thể AI trên Raspberry Pi."""
+        with self._lock:
+            self._detection_handler = handler
+
+    def set_reset_handler(self, handler):
+        """Đăng ký hàm đồng bộ khi đặt lại bộ đếm."""
+        with self._lock:
+            self._reset_handler = handler
 
     def request_conveyor_speed_level(self, level):
         lvl = str(level).strip().lower()
@@ -126,8 +319,8 @@ class SystemStateStore:
             self._conveyor["level"] = lvl
             self._conveyor["target_percent"] = pwm_val
             self._conveyor["target_ms"] = target_ms
+            is_running = bool(self._conveyor["running"])
             if handler is None:
-                # Dành cho chế độ cầu nối 2 terminal (realtime_detectionv2.py sẽ lấy lệnh này)
                 self._pending_bridge_speed_level = lvl
             snapshot = self._build_snapshot_unlocked()
 
@@ -141,13 +334,69 @@ class SystemStateStore:
             "level": lvl,
             "pwm_percent": pwm_val,
             "speed_ms": target_ms,
+            "running": is_running,
         }
 
-    def pop_pending_bridge_speed_level(self):
+    def request_conveyor_running(self, running):
+        run_bool = bool(running)
+
         with self._lock:
-            lvl = self._pending_bridge_speed_level
+            handler = self._conveyor_handler
+            self._conveyor["running"] = run_bool
+            self._conveyor["mode"] = "automatic" if run_bool else "stopped"
+            if handler is None:
+                self._pending_bridge_conveyor_running = run_bool
+            snapshot = self._build_snapshot_unlocked()
+
+        ok = True
+        if handler is not None:
+            ok = bool(handler(run_bool))
+
+        with self._lock:
+            snapshot = self._build_snapshot_unlocked()
+
+        self._broadcast(snapshot)
+        return {
+            "ok": ok,
+            "running": run_bool,
+            "state": snapshot,
+        }
+
+    def request_detection_enabled(self, enabled):
+        """Bật / dừng nhận diện vật thể AI (băng tải vẫn chạy bình thường)."""
+        en_bool = bool(enabled)
+
+        with self._lock:
+            handler = self._detection_handler
+            self._detection_enabled = en_bool
+            if handler is None:
+                self._pending_bridge_detection_enabled = en_bool
+            snapshot = self._build_snapshot_unlocked()
+
+        ok = True
+        if handler is not None:
+            ok = bool(handler(en_bool))
+
+        self._broadcast(snapshot)
+        return {
+            "ok": ok,
+            "detection_enabled": en_bool,
+            "state": snapshot,
+        }
+
+    def pop_pending_bridge_commands(self):
+        with self._lock:
+            cmds = {
+                "pending_speed_level": self._pending_bridge_speed_level,
+                "pending_conveyor_running": self._pending_bridge_conveyor_running,
+                "pending_detection_enabled": self._pending_bridge_detection_enabled,
+                "pending_reset_counts": self._pending_bridge_reset,
+            }
             self._pending_bridge_speed_level = None
-            return lvl
+            self._pending_bridge_conveyor_running = None
+            self._pending_bridge_detection_enabled = None
+            self._pending_bridge_reset = False
+            return cmds
 
     def set_esp32_connected(self, connected, virtual=False):
         with self._lock:
@@ -242,6 +491,7 @@ class SystemStateStore:
     def reset_counts(self):
         """Đặt lại bộ đếm số lượng vật thể đã đẩy về 0."""
         with self._lock:
+            reset_handler = self._reset_handler
             for key in self._counts:
                 self._counts[key] = 0
             for cyl in self._cylinders.values():
@@ -249,7 +499,15 @@ class SystemStateStore:
                 cyl["last_pushed_at"] = None
             self._recent_events.clear()
             self._last_cylinder_message = None
+            if reset_handler is None:
+                self._pending_bridge_reset = True
             snapshot = self._build_snapshot_unlocked()
+
+        if reset_handler is not None:
+            try:
+                reset_handler()
+            except Exception:
+                pass
 
         self._broadcast(snapshot)
         return snapshot
@@ -273,6 +531,10 @@ class SystemStateStore:
                 "total": total,
             },
             "conveyor": dict(self._conveyor),
+            "detection": {
+                "enabled": bool(self._detection_enabled),
+            },
+            "detection_enabled": bool(self._detection_enabled),
             "presets": {
                 k: {"pwm_percent": v, "speed_ms": pwm_to_ms(v)}
                 for k, v in SPEED_PRESETS.items()
@@ -315,10 +577,11 @@ class SystemStateStore:
 
 
 state_store = SystemStateStore()
+auth_manager = AuthManager()
 
 
 class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
-    """Xử lý HTTP cho Frontend, REST API và Server-Sent Events (SSE)."""
+    """Xử lý HTTP cho Frontend, REST API, Đăng nhập phân quyền và Server-Sent Events (SSE)."""
 
     protocol_version = "HTTP/1.1"
 
@@ -327,6 +590,26 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         super().log_message(fmt, *args)
 
+    def _extract_bearer_token(self):
+        auth_header = self.headers.get("Authorization", "").strip()
+        if auth_header.lower().startswith("bearer "):
+            return auth_header[7:].strip()
+        return ""
+
+    def _require_auth(self):
+        token = self._extract_bearer_token()
+        user = auth_manager.verify_token(token)
+        if user is None:
+            self._send_json(
+                {
+                    "ok": False,
+                    "error": "Chỉ người dùng đã đăng nhập mới được phép sử dụng các chức năng điều khiển.",
+                },
+                HTTPStatus.UNAUTHORIZED,
+            )
+            return None
+        return user
+
     def _send_json(self, data, status=HTTPStatus.OK):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -334,6 +617,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.end_headers()
         self.wfile.write(body)
 
@@ -341,7 +625,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.end_headers()
 
     def _serve_file(self, file_path, content_type=None):
@@ -386,51 +670,71 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json(state_store.get_snapshot())
             return
 
+        if clean_path == "/api/auth/me":
+            token = self._extract_bearer_token()
+            user = auth_manager.verify_token(token)
+            self._send_json({
+                "authenticated": user is not None,
+                "user": user,
+            })
+            return
+
         if clean_path == "/api/events":
             self._handle_sse()
             return
 
         self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
+    def _parse_json_body(self, raw_body):
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+            return payload if isinstance(payload, dict) else {}
+        except json.JSONDecodeError:
+            return None
+
     def do_POST(self):
         clean_path = self.path.split("?", 1)[0]
         content_length = int(self.headers.get("Content-Length", "0"))
         raw_body = self.rfile.read(content_length) if content_length > 0 else b"{}"
 
-        if clean_path == "/api/reset":
-            snapshot = state_store.reset_counts()
-            self._send_json({"ok": True, "state": snapshot})
-            return
-
-        if clean_path == "/api/speed":
-            try:
-                payload = json.loads(raw_body.decode("utf-8"))
-            except json.JSONDecodeError:
-                self._send_json({"error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
+        # 1. Xác thực tài khoản & đăng xuất
+        if clean_path == "/api/login":
+            payload = self._parse_json_body(raw_body)
+            if payload is None:
+                self._send_json({"ok": False, "error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
                 return
 
-            req_level = payload.get("level")
-            if not req_level and "speed" in payload:
-                try:
-                    req_level = level_from_pwm(float(payload["speed"]))
-                except (ValueError, TypeError):
-                    req_level = None
-
-            result = state_store.request_conveyor_speed_level(req_level or "")
-            if result is None:
-                self._send_json(
-                    {"error": "Mức tốc độ không hợp lệ (chọn slow, medium hoặc fast)"},
-                    HTTPStatus.BAD_REQUEST,
-                )
+            client_ip = self.client_address[0] if self.client_address else "unknown"
+            session_data, err_msg, status_code = auth_manager.authenticate(
+                payload.get("username"),
+                payload.get("password"),
+                client_ip=client_ip,
+            )
+            if err_msg is not None:
+                self._send_json({"ok": False, "error": err_msg}, status_code)
                 return
 
-            self._send_json(result)
+            self._send_json({"ok": True, **session_data}, HTTPStatus.OK)
             return
 
+        if clean_path == "/api/logout":
+            token = self._extract_bearer_token()
+            if not token:
+                payload = self._parse_json_body(raw_body) or {}
+                token = str(payload.get("token") or "")
+            auth_manager.revoke_token(token)
+            self._send_json({"ok": True})
+            return
+
+        # 2. Sự kiện cầu nối nội bộ trên localhost (chỉ cho phép loopback 127.0.0.1 / ::1)
         if clean_path == "/api/internal/event":
-            try:
-                payload = json.loads(raw_body.decode("utf-8"))
-            except json.JSONDecodeError:
+            client_ip = self.client_address[0] if self.client_address else ""
+            if client_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                self._send_json({"error": "Forbidden"}, HTTPStatus.FORBIDDEN)
+                return
+
+            payload = self._parse_json_body(raw_body)
+            if payload is None:
                 self._send_json({"error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
                 return
 
@@ -449,9 +753,88 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Unknown event type"}, HTTPStatus.BAD_REQUEST)
                 return
 
-            pending_lvl = state_store.pop_pending_bridge_speed_level()
-            self._send_json({"ok": True, "pending_speed_level": pending_lvl})
+            pending_cmds = state_store.pop_pending_bridge_commands()
+            self._send_json({"ok": True, **pending_cmds})
             return
+
+        # 3. Các chức năng điều khiển (BẮT BUỘC ĐĂNG NHẬP)
+        if clean_path in ("/api/reset", "/api/speed", "/api/conveyor", "/api/detection"):
+            user = self._require_auth()
+            if user is None:
+                return
+
+            if clean_path == "/api/reset":
+                snapshot = state_store.reset_counts()
+                self._send_json({"ok": True, "state": snapshot})
+                return
+
+            payload = self._parse_json_body(raw_body)
+            if payload is None:
+                self._send_json({"error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if clean_path == "/api/speed":
+                req_level = payload.get("level")
+                if not req_level and "speed" in payload:
+                    try:
+                        req_level = level_from_pwm(float(payload["speed"]))
+                    except (ValueError, TypeError):
+                        req_level = None
+
+                result = state_store.request_conveyor_speed_level(req_level or "")
+                if result is None:
+                    self._send_json(
+                        {"error": "Mức tốc độ không hợp lệ (chọn slow, medium hoặc fast)"},
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+
+                self._send_json(result)
+                return
+
+            if clean_path == "/api/conveyor":
+                action = str(payload.get("action") or "").strip().lower()
+                if "running" in payload and isinstance(payload["running"], bool):
+                    target_running = payload["running"]
+                elif action in ("start", "run"):
+                    target_running = True
+                elif action == "stop":
+                    target_running = False
+                elif action == "toggle":
+                    cur = state_store.get_snapshot()["conveyor"]["running"]
+                    target_running = not bool(cur)
+                else:
+                    self._send_json(
+                        {"error": "Thiếu tham số running (true/false) hoặc action (start/stop)"},
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+
+                result = state_store.request_conveyor_running(target_running)
+                self._send_json(result)
+                return
+
+            if clean_path == "/api/detection":
+                action = str(payload.get("action") or "").strip().lower()
+                if "enabled" in payload and isinstance(payload["enabled"], bool):
+                    target_enabled = payload["enabled"]
+                elif action in ("start", "resume", "enable"):
+                    target_enabled = True
+                elif action in ("stop", "pause", "disable"):
+                    target_enabled = False
+                elif action == "toggle":
+                    cur = state_store.get_snapshot()["detection_enabled"]
+                    target_enabled = not bool(cur)
+                else:
+                    self._send_json(
+                        {"error": "Thiếu tham số enabled (true/false) hoặc action (start/stop)"},
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+
+                result = state_store.request_detection_enabled(target_enabled)
+                self._send_json(result)
+                return
 
         self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
@@ -492,7 +875,7 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def _post_internal_event(base_url, event_type, data, speed_cb_holder):
+def _post_internal_event(base_url, event_type, data, callbacks):
     body = json.dumps({"type": event_type, "data": data}).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url}/api/internal/event",
@@ -503,10 +886,26 @@ def _post_internal_event(base_url, event_type, data, speed_cb_holder):
     try:
         with urllib.request.urlopen(req, timeout=0.5) as resp:
             reply = json.loads(resp.read().decode("utf-8"))
+
             pending_lvl = reply.get("pending_speed_level")
-            fn = speed_cb_holder.get("fn")
-            if pending_lvl and fn is not None:
-                fn(pending_lvl)
+            speed_fn = callbacks.get("speed")
+            if pending_lvl and speed_fn is not None:
+                speed_fn(pending_lvl)
+
+            pending_run = reply.get("pending_conveyor_running")
+            conveyor_fn = callbacks.get("conveyor")
+            if pending_run is not None and conveyor_fn is not None:
+                conveyor_fn(bool(pending_run))
+
+            pending_det = reply.get("pending_detection_enabled")
+            detection_fn = callbacks.get("detection")
+            if pending_det is not None and detection_fn is not None:
+                detection_fn(bool(pending_det))
+
+            pending_rst = reply.get("pending_reset_counts")
+            reset_fn = callbacks.get("reset")
+            if pending_rst and reset_fn is not None:
+                reset_fn()
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
         pass
 
@@ -523,7 +922,12 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
         httpd = ReusableThreadingHTTPServer((host, port), DashboardHTTPRequestHandler)
     except OSError:
         bridge_url = f"http://127.0.0.1:{port}"
-        speed_cb_holder = {"fn": None}
+        callbacks = {
+            "speed": None,
+            "conveyor": None,
+            "detection": None,
+            "reset": None,
+        }
         print(
             f"[WEB] Phát hiện Web Server đã chạy sẵn tại cổng {port}. "
             f"Tự động đồng bộ dữ liệu tới http://{local_ip}:{port}"
@@ -532,14 +936,14 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
         def on_push_bridge(evt):
             threading.Thread(
                 target=_post_internal_event,
-                args=(bridge_url, "cylinder_push", evt, speed_cb_holder),
+                args=(bridge_url, "cylinder_push", evt, callbacks),
                 daemon=True,
             ).start()
 
         def on_telemetry_bridge(tel):
             threading.Thread(
                 target=_post_internal_event,
-                args=(bridge_url, "telemetry", tel, speed_cb_holder),
+                args=(bridge_url, "telemetry", tel, callbacks),
                 daemon=True,
             ).start()
 
@@ -550,13 +954,22 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
                     bridge_url,
                     "esp32_connected",
                     {"connected": connected, "virtual": virtual},
-                    speed_cb_holder,
+                    callbacks,
                 ),
                 daemon=True,
             ).start()
 
         def set_speed_bridge(fn):
-            speed_cb_holder["fn"] = fn
+            callbacks["speed"] = fn
+
+        def set_conveyor_bridge(fn):
+            callbacks["conveyor"] = fn
+
+        def set_detection_bridge(fn):
+            callbacks["detection"] = fn
+
+        def set_reset_bridge(fn):
+            callbacks["reset"] = fn
 
         return {
             "server": None,
@@ -564,6 +977,9 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
             "on_telemetry": on_telemetry_bridge,
             "set_esp32_connected": set_connected_bridge,
             "set_speed_handler": set_speed_bridge,
+            "set_conveyor_handler": set_conveyor_bridge,
+            "set_detection_handler": set_detection_bridge,
+            "set_reset_handler": set_reset_bridge,
             "url": f"http://{local_ip}:{port}",
         }
 
@@ -581,12 +997,15 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
         "on_telemetry": state_store.record_telemetry,
         "set_esp32_connected": state_store.set_esp32_connected,
         "set_speed_handler": state_store.set_speed_handler,
+        "set_conveyor_handler": state_store.set_conveyor_handler,
+        "set_detection_handler": state_store.set_detection_handler,
+        "set_reset_handler": state_store.set_reset_handler,
         "url": f"http://{local_ip}:{port}",
     }
 
 
 def _run_demo_simulation(stop_event):
-    """Chế độ mô phỏng đầy đủ để test Web độc lập (hỗ trợ cả chỉnh tốc độ trên Web)."""
+    """Chế độ mô phỏng đầy đủ để test Web độc lập (hỗ trợ tốc độ, dừng băng tải & dừng nhận diện)."""
     shapes = [
         (0, "Cuboid", 1),
         (1, "Cube", 2),
@@ -594,8 +1013,10 @@ def _run_demo_simulation(stop_event):
     ]
     demo_state = {
         "current_pwm": float(SPEED_PRESETS["medium"]),
-        "target_pwm": SPEED_PRESETS["medium"],
+        "configured_pwm": SPEED_PRESETS["medium"],
         "level": "medium",
+        "running": True,
+        "detection_enabled": True,
     }
     demo_lock = threading.Lock()
 
@@ -605,21 +1026,37 @@ def _run_demo_simulation(stop_event):
             return False
         with demo_lock:
             demo_state["level"] = lvl_clean
-            demo_state["target_pwm"] = SPEED_PRESETS[lvl_clean]
+            demo_state["configured_pwm"] = SPEED_PRESETS[lvl_clean]
+        return True
+
+    def handle_demo_conveyor(running):
+        with demo_lock:
+            demo_state["running"] = bool(running)
+        return True
+
+    def handle_demo_detection(enabled):
+        with demo_lock:
+            demo_state["detection_enabled"] = bool(enabled)
         return True
 
     state_store.set_speed_handler(handle_demo_speed)
+    state_store.set_conveyor_handler(handle_demo_conveyor)
+    state_store.set_detection_handler(handle_demo_detection)
     state_store.set_esp32_connected(True, virtual=True)
 
     tick = 0
     while not stop_event.is_set():
         with demo_lock:
-            target = float(demo_state["target_pwm"])
+            running = demo_state["running"]
+            det_enabled = demo_state["detection_enabled"]
+            configured_pwm = int(demo_state["configured_pwm"])
+            effective_target = float(configured_pwm) if running else 0.0
             cur = demo_state["current_pwm"]
             lvl = demo_state["level"]
-            if abs(target - cur) <= 2.5:
-                cur = target
-            elif cur < target:
+
+            if abs(effective_target - cur) <= 2.5:
+                cur = effective_target
+            elif cur < effective_target:
                 cur += 2.5
             else:
                 cur -= 2.5
@@ -627,18 +1064,18 @@ def _run_demo_simulation(stop_event):
 
         state_store.record_telemetry({
             "speed_percent": cur,
-            "target_percent": int(target),
+            "target_percent": configured_pwm,
             "speed_ms": pwm_to_ms(cur),
-            "target_ms": pwm_to_ms(target),
+            "target_ms": pwm_to_ms(configured_pwm),
             "level": lvl,
-            "mode": "automatic",
-            "running": True,
+            "mode": "automatic" if running else "stopped",
+            "running": running,
             "virtual": True,
             "timestamp": time.time(),
         })
 
-        # Cứ ~3.5 giây mô phỏng 1 vật thể được đẩy vào khay
-        if tick > 0 and tick % 14 == 0:
+        # Cứ ~3.5 giây mô phỏng 1 vật thể được đẩy vào khay (chỉ khi băng tải chạy VÀ đang bật nhận diện)
+        if running and det_enabled and tick > 0 and tick % 14 == 0:
             cid, shape_name, cyl_num = random.choice(shapes)
             cyl_dict = {
                 "xilanh1": cyl_num == 1,
@@ -667,7 +1104,7 @@ def _run_demo_simulation(stop_event):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Web Server theo dõi từ xa Hệ Thống Phân Loại Vật Thể 3D"
+        description="Web Server theo dõi & điều khiển từ xa Hệ Thống Phân Loại Vật Thể 3D"
     )
     parser.add_argument("--host", default=DEFAULT_HOST, help="Địa chỉ lắng nghe (mặc định: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Cổng HTTP (mặc định: 8080)")
@@ -681,7 +1118,23 @@ def main():
         action="store_true",
         help="Chạy dữ liệu mô phỏng tự động để xem thử giao diện Web",
     )
+    parser.add_argument(
+        "--auth-user",
+        default=None,
+        help=f"Tài khoản đăng nhập điều khiển (mặc định: {DEFAULT_ADMIN_USER})",
+    )
+    parser.add_argument(
+        "--auth-pass",
+        default=None,
+        help="Mật khẩu đăng nhập điều khiển (mặc định: admin123 hoặc biến môi trường WEB_ADMIN_PASS)",
+    )
     args = parser.parse_args()
+
+    if args.auth_user or args.auth_pass is not None:
+        auth_manager.reload_users(
+            override_user=args.auth_user,
+            override_pass=args.auth_pass,
+        )
 
     stop_event = threading.Event()
     esp32_comm = None
@@ -697,6 +1150,9 @@ def main():
             on_telemetry=state_store.record_telemetry,
         )
         state_store.set_speed_handler(esp32_comm.send_speed)
+        state_store.set_conveyor_handler(esp32_comm.send_running_state)
+        state_store.set_detection_handler(esp32_comm.set_detection_enabled)
+        state_store.set_reset_handler(esp32_comm.reset_pushed_counts)
         state_store.set_esp32_connected(True, virtual=esp32_comm.virtual_mode)
     elif args.demo:
         print("[DEMO] Đang chạy chế độ mô phỏng băng tải & xilanh tự động...")
@@ -712,12 +1168,14 @@ def main():
         DashboardHTTPRequestHandler,
     )
     local_ip = get_local_ip()
-    print("=" * 60)
+    active_admin = args.auth_user or DEFAULT_ADMIN_USER
+    print("=" * 64)
     print(" HỆ THỐNG GIÁM SÁT PHÂN LOẠI VẬT THỂ 3D - WEB SERVER")
-    print(f" Truy cập trên Pi : http://localhost:{args.port}")
-    print(f" Truy cập từ xa   : http://{local_ip}:{args.port}")
+    print(f" Truy cập trên Pi   : http://localhost:{args.port}")
+    print(f" Truy cập từ xa     : http://{local_ip}:{args.port}")
+    print(f" Tài khoản điều khiển: {active_admin} (khách không đăng nhập chỉ được xem)")
     print(" Nhấn Ctrl+C để dừng server.")
-    print("=" * 60)
+    print("=" * 64)
 
     try:
         httpd.serve_forever()
