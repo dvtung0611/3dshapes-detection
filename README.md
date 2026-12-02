@@ -20,7 +20,7 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 | **Medium** | `65%` | `0.13 m/s` | **Mặc định khi khởi động** |
 | **Fast** | `80%` | `0.16 m/s` | Chạy nhanh |
 
-> *(\*) Vận tốc `m/s` được tính từ hằng số `MAX_SPEED_AT_100_PWM_MS = 0.20` (tức `0.20 m/s` ở 100% PWM). Xem **Mục 6** bên dưới nếu muốn hiệu chỉnh theo số đo thực tế của băng tải.*
+> *(\*) Vận tốc `m/s` được tính từ hằng số `MAX_SPEED_AT_100_PWM_MS = 0.20` (tức `0.20 m/s` ở 100% PWM). Xem **Mục 7** bên dưới nếu muốn hiệu chỉnh theo số đo thực tế của băng tải.*
 
 ---
 
@@ -28,6 +28,8 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 
 ```text
 3dshapes_detection/
+├── .github/workflows/
+│   └── deploy-pages.yml           # Tự động build & deploy giao diện Web lên GitHub Pages
 ├── ESP32_Code/
 │   └── esp32_main.c               # Firmware ESP-IDF cho ESP32-S3 (USB OTG, PWM, 3 cảm biến, 3 xilanh)
 ├── Raspberry_Pi5_Code/            # Toàn bộ code đặt trên Raspberry Pi 5 (~/Desktop/3dshapes_detection)
@@ -36,11 +38,11 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 │   ├── realtime_detectionv2.py    # Chương trình chính: Camera + YOLO + ESP32 + Web Server
 │   ├── test_pi_esp32_usb.py       # Công cụ test nhanh lệnh USB & Web bằng bàn phím
 │   └── web/                       # Web Server theo dõi & điều khiển từ xa (Không cần cài thêm thư viện)
-│       ├── server.py              # Backend HTTP + REST API + Server-Sent Events (SSE)
+│       ├── server.py              # Backend HTTP + REST API + Server-Sent Events (SSE) + CORS
 │       ├── templates/index.html   # Giao diện trang chủ Dashboard
 │       └── static/
 │           ├── css/style.css      # Giao diện Dark SCADA hiện đại, tương thích điện thoại & máy tính
-│           └── js/app.js          # Xử lý dữ liệu thời gian thực & nút chỉnh tốc độ Slow/Medium/Fast
+│           └── js/app.js          # Xử lý thời gian thực, chỉnh tốc độ & hỗ trợ chế độ Demo GitHub Pages
 └── README.md                      # Tài liệu hướng dẫn vận hành này
 ```
 
@@ -167,7 +169,50 @@ python realtime_detectionv2.py
 
 ---
 
-## 5. Tóm tắt giao thức USB giữa Raspberry Pi 5 và ESP32-S3
+## 5. Triển khai Web lên GitHub Pages & Giám sát từ xa qua Internet
+
+Dự án đã tích hợp sẵn workflow GitHub Actions (`.github/workflows/deploy-pages.yml`) giúp đưa giao diện Web Dashboard lên **GitHub Pages** tự động mỗi khi `git push`.
+
+### Bước 1: Bật GitHub Pages trên kho mã nguồn GitHub (chỉ làm 1 lần đầu)
+
+1. Mở trang cài đặt Pages của repo:
+   ```text
+   https://github.com/dvtung0611/3dshapes-detection/settings/pages
+   ```
+2. Tại mục **Build and deployment** $\rightarrow$ ô **Source**, chuyển từ *Deploy from a branch* sang **`GitHub Actions`**.
+3. Mở tab **Actions** $\rightarrow$ chọn workflow **"Deploy Web Dashboard to GitHub Pages"** ở cột trái $\rightarrow$ nhấn **Run workflow** $\rightarrow$ **Run workflow** *(từ các lần `git push` sau, trang web sẽ tự động cập nhật)*.
+4. Đợi khoảng 20–30 giây để tiến trình hoàn tất, truy cập giao diện Web tại:
+   ```text
+   https://dvtung0611.github.io/3dshapes-detection/
+   ```
+
+### Bước 2: 2 chế độ sử dụng trên GitHub Pages
+
+Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không chạy trực tiếp file Python `server.py`), giao diện trên GitHub Pages hỗ trợ linh hoạt 2 chế độ:
+
+* **Chế độ A — Xem Demo trực tiếp trên trình duyệt (Mặc định ngay khi mở link):**
+  * Tự động kích hoạt nhãn **`Web: Demo (GitHub Pages)`**, mô phỏng thời gian thực vật thể `Cuboid / Cube / Cylinder` đi qua 3 xilanh, sáng đèn `Y/N`, tăng sản lượng và cho phép bấm thử 3 mức tốc độ **Slow / Medium / Fast** cũng như **Đặt lại bộ đếm** mà không cần cắm phần cứng.
+* **Chế độ B — Kết nối điều khiển Raspberry Pi 5 thật từ xa qua Internet (4G / khác mạng Wi-Fi):**
+  1. Cài đặt công cụ `cloudflared` (Cloudflare Tunnel miễn phí, không cần mở port modem) trên Raspberry Pi 5 (chỉ cần cài 1 lần):
+     ```bash
+     curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64.deb -o cloudflared.deb
+     sudo dpkg -i cloudflared.deb
+     ```
+  2. Trong lúc chương trình `realtime_detectionv2.py` (hoặc `web/server.py`) đang chạy ở cổng `8080`, mở thêm 1 cửa sổ SSH trên Pi và chạy:
+     ```bash
+     cloudflared tunnel --url http://localhost:8080
+     ```
+     Terminal sẽ cấp một đường dẫn HTTPS công khai dạng `https://xxxx-xxxx.trycloudflare.com`.
+  3. Mở trang `https://dvtung0611.github.io/3dshapes-detection/`, nhấn nút **"Kết nối Pi thật"** ở góc phải trên cùng, dán đường dẫn `https://xxxx-xxxx.trycloudflare.com` vào rồi bấm **OK** để giám sát sản lượng và điều chỉnh tốc độ băng tải trực tiếp qua Internet!
+     *(Mẹo: Muốn quay lại chế độ Demo trên GitHub Pages, bấm **"Đổi Server Pi"** $\rightarrow$ xóa trống ô nhập $\rightarrow$ bấm **OK**).*
+
+> **Lưu ý khi làm việc với Git trên repo này:**
+> * Kho GitHub `dvtung0611/3dshapes-detection` sử dụng chuẩn băm **`SHA-256`** (`object-format=sha256`). Khi `git clone` (với Git $\ge$ 2.42), Git sẽ tự động nhận diện chuẩn `sha256`. Nếu khởi tạo thủ công thư mục mới bằng `git init`, cần thêm cờ `git init --object-format=sha256 -b main`.
+> * File `.gitignore` đã loại bỏ các thư mục ảnh huấn luyện nặng (`Dataset/`, `YOLO_Dataset/images/`, `Real_Dataset/`, `runs/segment/predict/`) để giữ kho Git gọn nhẹ (~22 MB).
+
+---
+
+## 6. Tóm tắt giao thức USB giữa Raspberry Pi 5 và ESP32-S3
 
 * **Từ Raspberry Pi 5 gửi xuống ESP32-S3:**
   * Báo phát hiện vật mới: `{"event":"new_object","class_id":"0"}` (`"0"`=Cuboid, `"1"`=Cube, `"2"`=Cylinder)
@@ -186,7 +231,7 @@ python realtime_detectionv2.py
 
 ---
 
-## 6. Hiệu chỉnh thông số thực tế & Xử lý lỗi thường gặp
+## 7. Hiệu chỉnh thông số thực tế & Xử lý lỗi thường gặp
 
 * **Hiệu chỉnh đơn vị `m/s` sát thực tế băng tải:**
   Đo quãng đường vật đi được trên băng tải trong 5 giây ở mức `Medium (65% PWM)` để suy ra vận tốc ở 100% PWM, sau đó sửa hằng số `MAX_SPEED_AT_100_PWM_MS` trong `pi_esp32_comm.py` và `web/server.py`.
@@ -196,3 +241,14 @@ python realtime_detectionv2.py
   Kiểm tra điện thoại/laptop đang bắt **cùng mạng Wi-Fi** với Raspberry Pi 5, và dùng lệnh `hostname -I` trên Pi để lấy đúng địa chỉ IP hiện tại (kèm cổng `:8080`).
 * **Cắm ESP32 nhưng Pi vẫn báo `[VIRTUAL ESP32]`:**
   Kiểm tra bạn đã cắm đúng vào cổng ghi chữ **USB / OTG** trên bo ESP32-S3 (không phải cổng `UART/COM` chỉ dùng nạp code) và dây cáp USB có truyền dữ liệu (không phải cáp chỉ sạc).
+* **Đồng bộ code mới từ máy tính Windows sang Raspberry Pi 5 qua SSH (`scp`):**
+  Tại thư mục gốc `3dshapes_detection` trên PowerShell Windows, chạy lệnh sau rồi nhập mật khẩu của Pi để cập nhật toàn bộ code và giao diện Web mới sang `~/Desktop/3dshapes_detection`:
+  ```powershell
+  scp -r Raspberry_Pi5_Code/pi_esp32_comm.py Raspberry_Pi5_Code/realtime_detectionv2.py Raspberry_Pi5_Code/test_pi_esp32_usb.py Raspberry_Pi5_Code/web dvtung@192.168.12.39:~/Desktop/3dshapes_detection/
+  ```
+* **Lỗi `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` khi `ssh` hoặc `scp` vào Pi:**
+  Xảy ra khi khóa SSH cũ của IP `192.168.12.39` còn lưu trong `known_hosts`. Xóa khóa cũ trên Windows bằng lệnh:
+  ```powershell
+  ssh-keygen -R 192.168.12.39
+  ```
+  Sau đó chạy lại lệnh `ssh` hoặc `scp` và gõ `yes` ở lần kết nối đầu tiên.
