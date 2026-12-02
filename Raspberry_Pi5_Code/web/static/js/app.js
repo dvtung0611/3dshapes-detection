@@ -21,11 +21,11 @@
     const STORAGE_API_KEY = "pi_dashboard_api_base";
     const STORAGE_TOKEN_KEY = "pi_dashboard_auth_token";
     const STORAGE_DEMO_USER_KEY = "pi_dashboard_demo_user";
-
-    // Tài khoản mẫu chỉ dùng khi mở bản tĩnh Demo trên GitHub Pages (không có Backend Python)
-    const DEMO_ACCOUNTS = {
-        admin: "admin123",
-    };
+    const SUPPORTS_CSS_PW_MASK =
+        typeof window.CSS !== "undefined" &&
+        typeof window.CSS.supports === "function" &&
+        (window.CSS.supports("-webkit-text-security", "disc") ||
+            window.CSS.supports("text-security", "disc"));
 
     function normalizeBaseUrl(raw) {
         const trimmed = String(raw || "").trim();
@@ -254,7 +254,8 @@
         if (els.authRoleBadge && els.authRoleText) {
             if (isAuth) {
                 els.authRoleBadge.className = "badge badge-operator";
-                els.authRoleText.textContent = "Tài khoản: " + (authState.username || "admin");
+                els.authRoleText.textContent =
+                    "Tài khoản: " + (authState.username || "Người vận hành");
             } else {
                 els.authRoleBadge.className = "badge badge-guest";
                 els.authRoleText.textContent = "Chế độ xem (Khách)";
@@ -341,7 +342,7 @@
             try {
                 savedUser = sessionStorage.getItem(STORAGE_DEMO_USER_KEY) || "";
             } catch (_e) {}
-            if (savedUser && Object.prototype.hasOwnProperty.call(DEMO_ACCOUNTS, savedUser)) {
+            if (savedUser) {
                 authState.authenticated = true;
                 authState.username = savedUser;
                 authState.token = "demo-session";
@@ -368,7 +369,7 @@
             const data = await res.json();
             if (data && data.authenticated && data.user) {
                 authState.authenticated = true;
-                authState.username = data.user.username || "admin";
+                authState.username = data.user.username || "Người vận hành";
                 authState.token = savedToken;
                 applyAuthUI();
             } else {
@@ -380,35 +381,30 @@
     }
 
     async function handleLoginSubmit(evt) {
-        evt.preventDefault();
+        if (evt && typeof evt.preventDefault === "function") {
+            evt.preventDefault();
+        }
         const username = String(els.loginUsername ? els.loginUsername.value : "").trim();
         const password = String(els.loginPassword ? els.loginPassword.value : "");
+
+        if (runtimeCfg.demoMode) {
+            const demoLabel = username || "Demo";
+            authState.authenticated = true;
+            authState.username = demoLabel;
+            authState.token = "demo-session";
+            try {
+                sessionStorage.setItem(STORAGE_DEMO_USER_KEY, demoLabel);
+            } catch (_e) {}
+            if (els.loginPassword) els.loginPassword.value = "";
+            applyAuthUI();
+            closeLoginModal();
+            showToast("✓ Đã mở khóa điều khiển chế độ Demo mô phỏng", false);
+            return;
+        }
 
         if (!username || !password) {
             if (els.loginError) {
                 els.loginError.textContent = "Vui lòng nhập đầy đủ tài khoản và mật khẩu.";
-                els.loginError.style.display = "block";
-            }
-            return;
-        }
-
-        if (runtimeCfg.demoMode) {
-            if (
-                Object.prototype.hasOwnProperty.call(DEMO_ACCOUNTS, username) &&
-                DEMO_ACCOUNTS[username] === password
-            ) {
-                authState.authenticated = true;
-                authState.username = username;
-                authState.token = "demo-session";
-                try {
-                    sessionStorage.setItem(STORAGE_DEMO_USER_KEY, username);
-                } catch (_e) {}
-                if (els.loginPassword) els.loginPassword.value = "";
-                applyAuthUI();
-                closeLoginModal();
-                showToast("✓ Đăng nhập thành công (" + username + ") — Đã mở khóa điều khiển", false);
-            } else if (els.loginError) {
-                els.loginError.textContent = "Sai tài khoản hoặc mật khẩu.";
                 els.loginError.style.display = "block";
             }
             return;
@@ -425,10 +421,20 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ username: username, password: password }),
             });
-            const data = await res.json();
+            let data = {};
+            try {
+                data = await res.json();
+            } catch (_jsonErr) {
+                data = {};
+            }
             if (!res.ok || !data.ok) {
                 if (els.loginError) {
-                    els.loginError.textContent = data.error || "Sai tài khoản hoặc mật khẩu.";
+                    if (res.status === 404) {
+                        els.loginError.textContent =
+                            "Web Server đang chạy trên Raspberry Pi là bản cũ (chưa có /api/login). Hãy cập nhật lại thư mục web lên Pi rồi khởi động lại chương trình!";
+                    } else {
+                        els.loginError.textContent = data.error || "Sai tài khoản hoặc mật khẩu.";
+                    }
                     els.loginError.style.display = "block";
                 }
                 return;
@@ -1017,16 +1023,35 @@
             closeLoginModal();
         }
     });
+    if (els.loginPassword && !SUPPORTS_CSS_PW_MASK) {
+        els.loginPassword.type = "password";
+    }
     if (els.btnTogglePw && els.loginPassword) {
         els.btnTogglePw.addEventListener("click", function () {
-            const isHidden = els.loginPassword.type === "password";
-            els.loginPassword.type = isHidden ? "text" : "password";
-            els.btnTogglePw.textContent = isHidden ? "Ẩn" : "Hiện";
+            if (SUPPORTS_CSS_PW_MASK) {
+                const currentlyMasked = els.loginPassword.classList.contains("pw-masked");
+                els.loginPassword.classList.toggle("pw-masked", !currentlyMasked);
+                els.btnTogglePw.textContent = currentlyMasked ? "Ẩn" : "Hiện";
+            } else {
+                const isHidden = els.loginPassword.type === "password";
+                els.loginPassword.type = isHidden ? "text" : "password";
+                els.btnTogglePw.textContent = isHidden ? "Ẩn" : "Hiện";
+            }
         });
     }
-    if (els.loginForm) {
-        els.loginForm.addEventListener("submit", handleLoginSubmit);
+    if (els.btnLoginSubmit) {
+        els.btnLoginSubmit.addEventListener("click", handleLoginSubmit);
     }
+    [els.loginUsername, els.loginPassword].forEach((inputEl) => {
+        if (inputEl) {
+            inputEl.addEventListener("keydown", function (evt) {
+                if (evt.key === "Enter") {
+                    evt.preventDefault();
+                    handleLoginSubmit(evt);
+                }
+            });
+        }
+    });
 
     if (els.btnConveyorStart) {
         els.btnConveyorStart.addEventListener("click", function () {

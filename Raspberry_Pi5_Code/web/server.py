@@ -25,15 +25,21 @@ import urllib.request
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
+DESKTOP_DIR = Path.home() / "Desktop"
+DESKTOP_AUTH_TXT = DESKTOP_DIR / "tai_khoan_web.txt"
+DESKTOP_AUTH_JSON = DESKTOP_DIR / "tai_khoan_web.json"
 USERS_FILE = BASE_DIR / "users.json"
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8080
 ESP32_STALE_SECONDS = 5.0
 
-# Thông tin tài khoản quản trị mặc định (có thể ghi đè qua biến môi trường, users.json hoặc cờ CLI)
-DEFAULT_ADMIN_USER = os.environ.get("WEB_ADMIN_USER", "admin")
-DEFAULT_ADMIN_PASS = os.environ.get("WEB_ADMIN_PASS", "admin123")
+# Không lưu cứng tài khoản/mật khẩu trong mã nguồn Git.
+# Tài khoản được đọc tự động từ file local trên Desktop của Pi (~/Desktop/tai_khoan_web.txt),
+# hoặc qua biến môi trường WEB_ADMIN_USER / WEB_ADMIN_PASS, hoặc cờ dòng lệnh.
+ENV_ADMIN_USER = os.environ.get("WEB_ADMIN_USER")
+ENV_ADMIN_PASS = os.environ.get("WEB_ADMIN_PASS")
+ENV_AUTH_FILE = os.environ.get("WEB_AUTH_FILE")
 SESSION_TTL_SECONDS = 12 * 3600
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 60.0
@@ -72,13 +78,18 @@ def get_local_ip():
 
 
 class AuthManager:
-    """Quản lý đăng nhập tài khoản/mật khẩu và phiên điều khiển (Thread-safe)."""
+    """Quản lý đăng nhập tài khoản/mật khẩu từ file local trên Pi (Thread-safe)."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._users = {}
         self._sessions = {}
         self._failed_attempts = {}
+        self._override_user = None
+        self._override_pass = None
+        self._custom_auth_file = Path(ENV_AUTH_FILE).expanduser() if ENV_AUTH_FILE else None
+        self._watched_sig = None
+        self._loaded_sources = []
         self.reload_users()
 
     def _hash_password(self, password, salt):
@@ -89,52 +100,190 @@ class AuthManager:
             PBKDF2_ITERATIONS,
         )
 
+    def _strip_optional_quotes(self, val):
+        text = str(val or "").strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+            return text[1:-1]
+        return text
+
     def _register_user_unlocked(self, username, password, role="admin"):
-        uname = str(username or "").strip()
+        uname = self._strip_optional_quotes(username)
         if not uname or password is None:
-            return
+            return False
+        pw_clean = self._strip_optional_quotes(password)
+        if not pw_clean:
+            return False
         salt = secrets.token_bytes(16)
-        pw_hash = self._hash_password(password, salt)
+        pw_hash = self._hash_password(pw_clean, salt)
         self._users[uname] = {
             "username": uname,
             "role": str(role or "admin"),
             "salt": salt,
             "pw_hash": pw_hash,
         }
+        return True
 
-    def reload_users(self, override_user=None, override_pass=None):
+    def _candidate_files_unlocked(self):
+        files = []
+        if self._custom_auth_file is not None:
+            files.append(self._custom_auth_file)
+        files.extend([DESKTOP_AUTH_TXT, DESKTOP_AUTH_JSON, USERS_FILE])
+        seen = set()
+        unique_files = []
+        for path in files:
+            resolved = str(path)
+            if resolved not in seen:
+                seen.add(resolved)
+                unique_files.append(path)
+        return unique_files
+
+    def _compute_files_signature_unlocked(self):
+        sig = []
+        for path in self._candidate_files_unlocked():
+            try:
+                st = path.stat()
+                sig.append((str(path), True, st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append((str(path), False, 0, 0))
+        return tuple(sig)
+
+    def _load_json_data_unlocked(self, raw):
+        count = 0
+        if isinstance(raw, dict):
+            if "username" in raw and "password" in raw:
+                if self._register_user_unlocked(
+                    raw.get("username"),
+                    raw.get("password"),
+                    role=raw.get("role", "admin"),
+                ):
+                    count += 1
+            else:
+                for uname, pw in raw.items():
+                    if isinstance(pw, dict):
+                        ok = self._register_user_unlocked(
+                            uname,
+                            pw.get("password"),
+                            role=pw.get("role", "operator"),
+                        )
+                    else:
+                        ok = self._register_user_unlocked(uname, pw, role="operator")
+                    if ok:
+                        count += 1
+        elif isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    if self._register_user_unlocked(
+                        item.get("username"),
+                        item.get("password"),
+                        role=item.get("role", "operator"),
+                    ):
+                        count += 1
+        return count
+
+    def _load_text_or_json_file_unlocked(self, file_path):
+        content = file_path.read_text(encoding="utf-8-sig").strip()
+        if not content:
+            return 0
+
+        if content[0] in ("{", "["):
+            return self._load_json_data_unlocked(json.loads(content))
+
+        lines = [
+            ln.strip()
+            for ln in content.splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        if not lines:
+            return 0
+
+        kv_user = None
+        kv_pass = None
+        kv_role = "admin"
+        colon_pairs = []
+
+        for ln in lines:
+            if "=" in ln:
+                key, val = ln.split("=", 1)
+                k_norm = key.strip().lower()
+                if k_norm in ("username", "user", "tai_khoan", "taikhoan", "account"):
+                    kv_user = val.strip()
+                elif k_norm in ("password", "pass", "pwd", "mat_khau", "matkhau"):
+                    kv_pass = val.strip()
+                elif k_norm == "role":
+                    kv_role = val.strip() or "admin"
+            elif ":" in ln:
+                u_part, p_part = ln.split(":", 1)
+                colon_pairs.append((u_part.strip(), p_part.strip()))
+
+        added = 0
+        if kv_user is not None and kv_pass is not None:
+            if self._register_user_unlocked(kv_user, kv_pass, role=kv_role):
+                added += 1
+        for u_part, p_part in colon_pairs:
+            if self._register_user_unlocked(u_part, p_part, role="admin"):
+                added += 1
+
+        # Hỗ trợ định dạng tối giản 2 dòng (Dòng 1: tài khoản, Dòng 2: mật khẩu)
+        if added == 0 and len(lines) == 2 and "=" not in lines[0] and ":" not in lines[0]:
+            if self._register_user_unlocked(lines[0], lines[1], role="admin"):
+                added += 1
+
+        return added
+
+    def _reload_unlocked(self):
+        self._users.clear()
+        self._loaded_sources = []
+
+        # 1. Nạp từ file local trên Desktop Pi (~/Desktop/tai_khoan_web.txt, ...)
+        for file_path in self._candidate_files_unlocked():
+            if not file_path.is_file():
+                continue
+            try:
+                added = self._load_text_or_json_file_unlocked(file_path)
+                if added > 0:
+                    self._loaded_sources.append(str(file_path))
+            except Exception as err:
+                print(f"[AUTH WARN] Không thể đọc file tài khoản {file_path}: {err}")
+
+        # 2. Nạp từ biến môi trường hoặc cờ dòng lệnh (nếu người dùng truyền trực tiếp)
+        cli_or_env_user = self._override_user if self._override_user else ENV_ADMIN_USER
+        cli_or_env_pass = (
+            self._override_pass if self._override_pass is not None else ENV_ADMIN_PASS
+        )
+        if cli_or_env_user and cli_or_env_pass:
+            if self._register_user_unlocked(cli_or_env_user, cli_or_env_pass, role="admin"):
+                src = "CLI (--auth-user)" if self._override_user else "ENV (WEB_ADMIN_USER)"
+                self._loaded_sources.append(src)
+
+        self._watched_sig = self._compute_files_signature_unlocked()
+
+    def reload_users(self, override_user=None, override_pass=None, auth_file=None):
         with self._lock:
-            self._users.clear()
+            if override_user is not None:
+                self._override_user = override_user
+            if override_pass is not None:
+                self._override_pass = override_pass
+            if auth_file is not None:
+                self._custom_auth_file = Path(auth_file).expanduser()
+            self._reload_unlocked()
 
-            # 1. Nạp tài khoản mặc định / biến môi trường
-            admin_user = override_user if override_user else DEFAULT_ADMIN_USER
-            admin_pass = override_pass if override_pass is not None else DEFAULT_ADMIN_PASS
-            self._register_user_unlocked(admin_user, admin_pass, role="admin")
+    def _refresh_if_changed_unlocked(self):
+        current_sig = self._compute_files_signature_unlocked()
+        if current_sig != self._watched_sig:
+            self._reload_unlocked()
 
-            # 2. Nạp thêm danh sách tài khoản từ web/users.json (nếu có)
-            if USERS_FILE.is_file():
-                try:
-                    raw = json.loads(USERS_FILE.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict):
-                        for uname, pw in raw.items():
-                            if isinstance(pw, dict):
-                                self._register_user_unlocked(
-                                    uname,
-                                    pw.get("password"),
-                                    role=pw.get("role", "operator"),
-                                )
-                            else:
-                                self._register_user_unlocked(uname, pw, role="operator")
-                    elif isinstance(raw, list):
-                        for item in raw:
-                            if isinstance(item, dict):
-                                self._register_user_unlocked(
-                                    item.get("username"),
-                                    item.get("password"),
-                                    role=item.get("role", "operator"),
-                                )
-                except Exception as err:
-                    print(f"[AUTH WARN] Không thể đọc {USERS_FILE}: {err}")
+    def describe_status(self):
+        with self._lock:
+            self._refresh_if_changed_unlocked()
+            count = len(self._users)
+            if count > 0:
+                sources_str = ", ".join(self._loaded_sources)
+                return f"Đã nạp {count} tài khoản điều khiển từ: {sources_str}"
+            target_path = self._custom_auth_file or DESKTOP_AUTH_TXT
+            return (
+                f"CHƯA CẤU HÌNH TÀI KHOẢN (Hãy tạo file {target_path} "
+                f"gồm 2 dòng username=... và password=...)"
+            )
 
     def _cleanup_unlocked(self, now):
         expired_tokens = [
@@ -159,7 +308,16 @@ class AuthManager:
         now = time.time()
 
         with self._lock:
+            self._refresh_if_changed_unlocked()
             self._cleanup_unlocked(now)
+
+            if not self._users:
+                target_path = self._custom_auth_file or DESKTOP_AUTH_TXT
+                return (
+                    None,
+                    f"Raspberry Pi chưa có file tài khoản local ({target_path}). Hãy tạo file này trên Desktop của Pi.",
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                )
 
             attempts = self._failed_attempts.get(client_ip)
             if attempts and len(attempts) >= LOGIN_MAX_FAILURES:
@@ -843,6 +1001,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
 
@@ -990,6 +1149,7 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
         f"[WEB] Dashboard đang chạy tại: http://{local_ip}:{port} "
         f"(hoặc http://localhost:{port})"
     )
+    print(f"[AUTH] {auth_manager.describe_status()}")
 
     return {
         "server": httpd,
@@ -1119,21 +1279,27 @@ def main():
         help="Chạy dữ liệu mô phỏng tự động để xem thử giao diện Web",
     )
     parser.add_argument(
+        "--auth-file",
+        default=None,
+        help=f"Đường dẫn file tài khoản local (mặc định: {DESKTOP_AUTH_TXT})",
+    )
+    parser.add_argument(
         "--auth-user",
         default=None,
-        help=f"Tài khoản đăng nhập điều khiển (mặc định: {DEFAULT_ADMIN_USER})",
+        help="Tài khoản đăng nhập điều khiển (tùy chọn, ưu tiên dùng file trên Desktop)",
     )
     parser.add_argument(
         "--auth-pass",
         default=None,
-        help="Mật khẩu đăng nhập điều khiển (mặc định: admin123 hoặc biến môi trường WEB_ADMIN_PASS)",
+        help="Mật khẩu đăng nhập điều khiển (tùy chọn, ưu tiên dùng file trên Desktop)",
     )
     args = parser.parse_args()
 
-    if args.auth_user or args.auth_pass is not None:
+    if args.auth_file or args.auth_user or args.auth_pass is not None:
         auth_manager.reload_users(
             override_user=args.auth_user,
             override_pass=args.auth_pass,
+            auth_file=args.auth_file,
         )
 
     stop_event = threading.Event()
@@ -1168,12 +1334,11 @@ def main():
         DashboardHTTPRequestHandler,
     )
     local_ip = get_local_ip()
-    active_admin = args.auth_user or DEFAULT_ADMIN_USER
     print("=" * 64)
     print(" HỆ THỐNG GIÁM SÁT PHÂN LOẠI VẬT THỂ 3D - WEB SERVER")
     print(f" Truy cập trên Pi   : http://localhost:{args.port}")
     print(f" Truy cập từ xa     : http://{local_ip}:{args.port}")
-    print(f" Tài khoản điều khiển: {active_admin} (khách không đăng nhập chỉ được xem)")
+    print(f" Phân quyền         : {auth_manager.describe_status()}")
     print(" Nhấn Ctrl+C để dừng server.")
     print("=" * 64)
 

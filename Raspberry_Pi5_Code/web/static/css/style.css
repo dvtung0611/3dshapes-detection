@@ -1041,6 +1041,11 @@ button:disabled {
     padding-right: 60px;
 }
 
+.password-input-wrap input.pw-masked {
+    -webkit-text-security: disc;
+    text-security: disc;
+}
+
 .btn-toggle-pw {
     position: absolute;
     right: 8px;

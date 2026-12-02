@@ -347,16 +347,18 @@
                 <button type="button" id="btn-login-close" class="modal-close" aria-label="Đóng hộp thoại">&times;</button>
             </div>
 
-            <form id="login-form" autocomplete="on">
+            <div id="login-form" role="form">
                 <div class="form-field">
                     <label for="login-username">Tài khoản</label>
                     <input
                         type="text"
                         id="login-username"
-                        name="username"
-                        placeholder="Nhập tài khoản..."
-                        autocomplete="username"
-                        required
+                        placeholder="Nhập tài khoản trên Pi..."
+                        autocomplete="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
                     />
                 </div>
 
@@ -364,12 +366,15 @@
                     <label for="login-password">Mật khẩu</label>
                     <div class="password-input-wrap">
                         <input
-                            type="password"
+                            type="text"
                             id="login-password"
-                            name="password"
+                            class="pw-masked"
                             placeholder="Nhập mật khẩu..."
-                            autocomplete="current-password"
-                            required
+                            autocomplete="off"
+                            autocapitalize="off"
+                            spellcheck="false"
+                            data-lpignore="true"
+                            data-1p-ignore="true"
                         />
                         <button type="button" id="btn-toggle-pw" class="btn-toggle-pw" title="Hiện hoặc ẩn mật khẩu">
                             Hiện
@@ -378,7 +383,7 @@
                 </div>
 
                 <p id="login-demo-hint" class="login-demo-hint" style="display: none;">
-                    Chế độ Demo GitHub Pages — Tài khoản mẫu: <code>admin</code> / <code>admin123</code>
+                    Đang ở <strong>Chế độ Demo mô phỏng</strong> (chưa kết nối Pi thật) — Bấm <code>Đăng nhập</code> để mở thử các nút điều khiển mô phỏng.
                 </p>
 
                 <div id="login-error" class="login-error" role="alert" style="display: none;"></div>
@@ -387,11 +392,11 @@
                     <button type="button" id="btn-login-cancel" class="btn-modal-secondary">
                         Chỉ xem (Khách)
                     </button>
-                    <button type="submit" id="btn-login-submit" class="btn-modal-primary">
+                    <button type="button" id="btn-login-submit" class="btn-modal-primary">
                         Đăng nhập
                     </button>
                 </div>
-            </form>
+            </div>
         </div>
     </div>
 

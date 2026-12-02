@@ -28,27 +28,18 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 | **Người ngoài (Khách — Chưa đăng nhập)** | **Chỉ được xem trực tiếp (`Chế độ xem`)**: theo dõi số lượng `Cuboid / Cube / Cylinder`, vận tốc băng tải (`m/s`), trạng thái băng tải, trạng thái nhận diện AI, đèn `Xilanh 1/2/3` và nhật ký đẩy hàng. Mọi nút điều khiển đều bị khóa trên Web và bị chặn `401 Unauthorized` tại Backend API. |
 | **Người dùng có tài khoản (Đã đăng nhập)** | **Được phép sử dụng toàn bộ chức năng điều khiển**:<br>• **Chạy băng tải / Dừng băng tải**: khởi động hoặc dừng an toàn băng tải từ xa.<br>• **Bật nhận diện / Dừng nhận diện**: tạm dừng nhận diện vật thể AI **mà băng tải vẫn chạy bình thường**, hoặc bật nhận diện trở lại.<br>• **Chỉnh tốc độ**: chuyển đổi 3 mức `Slow / Medium / Fast`.<br>• **Đặt lại bộ đếm**: xóa số lượng đã đếm về `0`. |
 
-* **Tài khoản điều khiển mặc định:**
-  * **Tài khoản:** `admin`
-  * **Mật khẩu:** `admin123`
-* **Cách đổi mật khẩu hoặc thêm tài khoản riêng trên Raspberry Pi 5:**
-  1. **Cách 1 (Biến môi trường):** Đặt biến `WEB_ADMIN_USER` và `WEB_ADMIN_PASS` trước khi chạy:
-     ```bash
-     export WEB_ADMIN_USER="admin"
-     export WEB_ADMIN_PASS="mat_khau_cua_ban"
-     python realtime_detectionv2.py
-     ```
-  2. **Cách 2 (Cờ dòng lệnh khi chạy `web/server.py`):**
-     ```bash
-     python web/server.py --auth-user admin --auth-pass mat_khau_cua_ban
-     ```
-  3. **Cách 3 (Nhiều tài khoản qua file `Raspberry_Pi5_Code/web/users.json`):** Tạo file `web/users.json` (đã được thêm vào `.gitignore` để không lộ mật khẩu khi `git push`):
-     ```json
-     [
-       {"username": "admin", "password": "mat_khau_admin", "role": "admin"},
-       {"username": "kythuat1", "password": "mat_khau_1", "role": "operator"}
-     ]
-     ```
+* **Bảo mật tài khoản (KHÔNG lưu trong mã nguồn Git):**
+  * Toàn bộ kho mã nguồn trên GitHub **không chứa sẵn bất kỳ tài khoản hay mật khẩu mặc định nào**.
+  * Trên Raspberry Pi 5, tài khoản điều khiển được đọc tự động từ **file local đặt ngay ngoài màn hình Desktop**: `~/Desktop/tai_khoan_web.txt` *(chỉ tồn tại cục bộ trên Pi, không bao giờ đẩy lên Git)*.
+  * **Cách tạo hoặc đổi tài khoản/mật khẩu trên Raspberry Pi 5** (có hiệu lực tức thì ngay cả khi chương trình đang chạy, không cần khởi động lại):
+    ```bash
+    cat << 'EOF' > ~/Desktop/tai_khoan_web.txt
+    username=<ten_tai_khoan_cua_ban>
+    password=<mat_khau_rieng_cua_ban>
+    EOF
+    chmod 600 ~/Desktop/tai_khoan_web.txt
+    ```
+  * *(Tùy chọn nâng cao: Nếu muốn cấp nhiều tài khoản riêng cho nhiều kỹ thuật viên, có thể tạo thêm file `Raspberry_Pi5_Code/web/users.json` hoặc `~/Desktop/tai_khoan_web.json` — đều đã được chặn trong `.gitignore`).*
 
 ---
 
@@ -112,7 +103,7 @@ python realtime_detectionv2.py
   ```
   *(Ví dụ: `http://192.168.12.39:8080`)*
 * Khi chưa đăng nhập, bạn ở **Chế độ xem (Khách)** để quan sát số đếm `Cuboid / Cube / Cylinder` khi đưa vật mẫu vào trước Camera.
-* Nhấn nút **Đăng nhập** (mặc định `admin` / `admin123`) để mở khóa các nút **Chạy băng tải / Dừng băng tải**, **Bật nhận diện / Dừng nhận diện** (dừng AI nhưng băng tải vẫn chạy bình thường), **Slow / Medium / Fast** và **Đặt lại bộ đếm**.
+* Nhấn nút **Đăng nhập** (nhập tài khoản/mật khẩu đã lưu trong `~/Desktop/tai_khoan_web.txt` trên Pi) để mở khóa các nút **Chạy băng tải / Dừng băng tải**, **Bật nhận diện / Dừng nhận diện** (dừng AI nhưng băng tải vẫn chạy bình thường), **Slow / Medium / Fast** và **Đặt lại bộ đếm**.
 
 > **Mẹo:** Nếu bạn muốn xem thử giao diện Web ngay lập tức mà **không cần bật cả Camera**, chỉ cần chạy:
 > ```bash
@@ -225,7 +216,7 @@ Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không ch
 
 * **Chế độ A — Xem Demo trực tiếp trên trình duyệt (Mặc định ngay khi mở link):**
   * Tự động kích hoạt nhãn **`Web: Demo (GitHub Pages)`**, mô phỏng thời gian thực vật thể `Cuboid / Cube / Cylinder` đi qua 3 xilanh ở **Chế độ xem (Khách)**.
-  * Bấm **Đăng nhập** (tài khoản mẫu `admin` / `admin123`) để thử nghiệm đầy đủ các nút **Dừng băng tải / Chạy băng tải**, **Dừng nhận diện / Bật nhận diện**, **Slow / Medium / Fast** và **Đặt lại bộ đếm** ngay trên trình duyệt mà không cần phần cứng.
+  * Bấm **Đăng nhập** để mở thử đầy đủ các nút **Dừng băng tải / Chạy băng tải**, **Dừng nhận diện / Bật nhận diện**, **Slow / Medium / Fast** và **Đặt lại bộ đếm** ở chế độ mô phỏng ngay trên trình duyệt mà không cần phần cứng hay mật khẩu thật.
 * **Chế độ B — Kết nối điều khiển Raspberry Pi 5 thật từ xa qua Internet (4G / khác mạng Wi-Fi):**
   1. **Cửa sổ SSH 1 — Khởi chạy chương trình chính & Web Server cổng `8080` (CẦN `source .venv_ncnn/bin/activate`):**
      ```bash
@@ -255,7 +246,7 @@ Vì GitHub Pages là máy chủ tĩnh (chỉ lưu trữ `HTML/CSS/JS`, không ch
        *(Lưu ý: Nếu nhà mạng dùng chung IP CGNAT khiến Cloudflare báo `quick tunnel provisioning failed with status 429`, hãy chuyển sang dùng **Cách 1 (`localhost.run`)** ở trên là chạy được ngay).*
   3. **Kết nối từ trình duyệt bất kỳ qua 4G / Wi-Fi khác:**
      * **Giữ cả 2 cửa sổ SSH cùng chạy**, mở trang `https://dvtung0611.github.io/3dshapes-detection/`, nhấn nút **"Kết nối Pi thật"** ở góc phải trên cùng, dán đường dẫn HTTPS vừa nhận được (`https://xxxx.app.lhr.life` hoặc `https://xxxx.trycloudflare.com`) vào rồi bấm **OK** *(hoặc mở trực tiếp dạng `https://dvtung0611.github.io/3dshapes-detection/?api=https://xxxx.app.lhr.life`)*.
-     * Bấm **Đăng nhập** (`admin` / `admin123`) để điều khiển chạy/dừng băng tải, bật/dừng nhận diện AI, đổi tốc độ `Slow / Medium / Fast` và đặt lại bộ đếm trực tiếp qua Internet!
+     * Bấm **Đăng nhập** (bằng tài khoản trong file `~/Desktop/tai_khoan_web.txt` trên Pi) để điều khiển chạy/dừng băng tải, bật/dừng nhận diện AI, đổi tốc độ `Slow / Medium / Fast` và đặt lại bộ đếm trực tiếp qua Internet!
      * *(Muốn quay lại chế độ Demo trên GitHub Pages: bấm **"Đổi Server Pi"** $\rightarrow$ xóa trống ô nhập $\rightarrow$ bấm **OK**).*
 
 > **Lưu ý khi làm việc với Git trên repo này:**
