@@ -1,0 +1,11 @@
+path: C:/Users/VanTungDinh/Desktop/3dshapes_detection/YOLO_Dataset
+
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: Cuboid
+  1: Cube
+  2: Cylinder
+

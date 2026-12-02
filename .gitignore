@@ -1,0 +1,27 @@
+# Python virtual environments & caches
+.venv/
+.venv_*/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Raw & training datasets (multi-GB image folders)
+Dataset/
+Real_Dataset/
+YOLO_Dataset/images/
+YOLO_Dataset/labels/
+YOLO_Dataset/*.cache
+
+# Heavy prediction outputs & redundant checkpoints
+runs/segment/predict/
+runs/segment/train/weights/last.pt
+runs/segment/train/weights/best_ncnn_model/
+yolo11n-seg.pt
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

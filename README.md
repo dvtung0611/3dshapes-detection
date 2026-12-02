@@ -1,0 +1,198 @@
+# Hệ Thống Phân Loại Vật Thể 3D Tự Động (Raspberry Pi 5 + ESP32-S3 + Web Dashboard)
+
+Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình **YOLO11n-seg (NCNN)** để nhận diện thời gian thực 3 loại khối 3D (**Cuboid**, **Cube**, **Cylinder**), truyền lệnh qua cáp **USB OTG** xuống **ESP32-S3** điều khiển băng tải PWM và 3 xilanh khí nén đẩy vật vào đúng khay hàng, đồng thời cung cấp **Web Dashboard** để giám sát sản lượng và điều chỉnh tốc độ băng tải từ xa.
+
+---
+
+## 1. Quy ước hệ thống
+
+### Phân công khay & xilanh cố định
+| Mã lớp (`class_id`) | Tên khối 3D | Cảm biến phát hiện | Xilanh đẩy hàng |
+| :---: | :--- | :---: | :--- |
+| `0` | **Cuboid** *(Hình hộp chữ nhật)* | Cảm biến 1 (`GPIO 1`) | **Xilanh 1** (`GPIO 40`) |
+| `1` | **Cube** *(Hình lập phương)* | Cảm biến 2 (`GPIO 21`) | **Xilanh 2** (`GPIO 41`) |
+| `2` | **Cylinder** *(Hình trụ)* | Cảm biến 3 (`GPIO 39`) | **Xilanh 3** (`GPIO 42`) |
+
+### 3 mức tốc độ băng tải
+| Mức tốc độ | Độ rộng xung PWM | Vận tốc hiển thị (`m/s`)* | Ghi chú |
+| :--- | :---: | :---: | :--- |
+| **Slow** | `50%` | `0.10 m/s` | Chạy chậm |
+| **Medium** | `65%` | `0.13 m/s` | **Mặc định khi khởi động** |
+| **Fast** | `80%` | `0.16 m/s` | Chạy nhanh |
+
+> *(\*) Vận tốc `m/s` được tính từ hằng số `MAX_SPEED_AT_100_PWM_MS = 0.20` (tức `0.20 m/s` ở 100% PWM). Xem **Mục 6** bên dưới nếu muốn hiệu chỉnh theo số đo thực tế của băng tải.*
+
+---
+
+## 2. Cấu trúc thư mục
+
+```text
+3dshapes_detection/
+├── ESP32_Code/
+│   └── esp32_main.c               # Firmware ESP-IDF cho ESP32-S3 (USB OTG, PWM, 3 cảm biến, 3 xilanh)
+├── Raspberry_Pi5_Code/            # Toàn bộ code đặt trên Raspberry Pi 5 (~/Desktop/3dshapes_detection)
+│   ├── best_ncnn_model/           # Model YOLO11n-seg đã xuất sang định dạng NCNN
+│   ├── pi_esp32_comm.py           # Giao tiếp USB với ESP32 + Tự động giả lập ESP32 khi test không mạch
+│   ├── realtime_detectionv2.py    # Chương trình chính: Camera + YOLO + ESP32 + Web Server
+│   ├── test_pi_esp32_usb.py       # Công cụ test nhanh lệnh USB & Web bằng bàn phím
+│   └── web/                       # Web Server theo dõi & điều khiển từ xa (Không cần cài thêm thư viện)
+│       ├── server.py              # Backend HTTP + REST API + Server-Sent Events (SSE)
+│       ├── templates/index.html   # Giao diện trang chủ Dashboard
+│       └── static/
+│           ├── css/style.css      # Giao diện Dark SCADA hiện đại, tương thích điện thoại & máy tính
+│           └── js/app.js          # Xử lý dữ liệu thời gian thực & nút chỉnh tốc độ Slow/Medium/Fast
+└── README.md                      # Tài liệu hướng dẫn vận hành này
+```
+
+---
+
+## 3. Chế độ 1: Test tại nhà (Chỉ có Raspberry Pi 5 + Camera + Web, KHÔNG cần ESP32)
+
+Code đã được tích hợp sẵn **Chế độ Giả lập ESP32 tự động (`Virtual ESP32`)**. Bạn **không cần sửa bất kỳ dòng code nào** khi mang về nhà test không có mạch ESP32 hay băng tải:
+* Khi không tìm thấy cổng USB của ESP32, Pi tự động chuyển sang `VIRTUAL_ESP32`.
+* Khi bạn đưa khối `Cube`, `Cuboid` hoặc `Cylinder` ra trước Camera trên Pi giữ ổn định `0.5s`, Pi sẽ giả lập hành trình băng tải (`0.6s`) rồi tự phát tín hiệu `xilanh1/2/3:y` để nhảy số đếm và sáng đèn xilanh trên Web.
+* Khi bạn bấm **Slow / Medium / Fast** trên Web, bộ giả lập sẽ tăng/giảm tốc mượt mà và phản hồi trực tiếp lên đồng hồ `m/s` trên Web.
+
+### Các bước chạy test tại nhà:
+
+**Bước 1: Kết nối vào Raspberry Pi 5** (qua VNC hoặc SSH từ máy tính cùng mạng Wi-Fi):
+```bash
+ssh dvtung@192.168.12.39
+```
+*(Nếu địa chỉ IP của Pi thay đổi khi mang về Wi-Fi nhà, dùng lệnh `hostname -I` trên Pi để xem IP mới).*
+
+**Bước 2: Kích hoạt môi trường ảo và chạy chương trình chính:**
+```bash
+cd ~/Desktop/3dshapes_detection
+source .venv_ncnn/bin/activate
+python realtime_detectionv2.py
+```
+* Nếu bạn chạy trên màn hình **VNC / Màn hình rời** của Pi: Cửa sổ camera OpenCV sẽ hiện lên (nhấn phím `q` để thoát).
+* Nếu bạn chạy trực tiếp qua **cửa sổ SSH**: Chương trình tự động nhận biết không có màn hình GUI và chạy ở chế độ ngầm tốc độ cao (nhấn `Ctrl + C` để thoát).
+* Trên Terminal sẽ in ra dòng:
+  ```text
+  [WEB] Dashboard đang chạy tại: http://192.168.x.x:8080
+  [VIRTUAL ESP32] Không cắm ESP32 -> Tự động bật chế độ Giả lập ESP32 (Test Camera & Web tại nhà).
+  ```
+
+**Bước 3: Mở giao diện Web theo dõi & chỉnh tốc độ:**
+* Dùng trình duyệt (Chrome, Edge, Safari) trên máy tính hoặc điện thoại cùng mạng Wi-Fi, truy cập:
+  ```text
+  http://<IP-cua-Pi>:8080
+  ```
+  *(Ví dụ: `http://192.168.12.39:8080`)*
+* Đưa vật mẫu vào trước Camera để kiểm tra bộ đếm `Cuboid / Cube / Cylinder` tăng số, và bấm thử 3 nút **Slow / Medium / Fast** để kiểm tra đồng hồ tốc độ `m/s`.
+
+> **Mẹo:** Nếu bạn muốn xem thử giao diện Web ngay lập tức mà **không cần bật cả Camera**, chỉ cần chạy:
+> ```bash
+> cd ~/Desktop/3dshapes_detection
+> ./.venv_ncnn/bin/python web/server.py --demo
+> ```
+
+---
+
+## 4. Chế độ 2: Chạy hoàn chỉnh toàn hệ thống (Pi 5 + ESP32-S3 + Băng tải + Xilanh)
+
+### Bước 1: Kiểm tra sơ đồ đấu nối chân trên ESP32-S3
+
+| Thiết bị ngoại vi | Chân ESP32-S3 | Mô tả hoạt động |
+| :--- | :---: | :--- |
+| **Cảm biến 1** (trước Xilanh 1) | `GPIO 1` | Tích cực mức THẤP (`LOW` khi có vật che), có ` internal pull-up` |
+| **Cảm biến 2** (trước Xilanh 2) | `GPIO 21` | Tích cực mức THẤP (`LOW` khi có vật che), có `internal pull-up` |
+| **Cảm biến 3** (trước Xilanh 3) | `GPIO 39` | Tích cực mức THẤP (`LOW` khi có vật che), có `internal pull-up` |
+| **Van điện từ Xilanh 1** (Cuboid) | `GPIO 40` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `2000 ms` sau CB1) |
+| **Van điện từ Xilanh 2** (Cube) | `GPIO 41` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1800 ms` sau CB2) |
+| **Van điện từ Xilanh 3** (Cylinder) | `GPIO 42` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1800 ms` sau CB3) |
+| **Nút nhấn START** | `GPIO 6` | Nhấn nối `GND` để khởi động băng tải |
+| **Nút nhấn STOP** | `GPIO 5` | Nhấn nối `GND` để dừng an toàn băng tải & xoá hàng đợi |
+| **Điều xung PWM Động cơ** | `GPIO 47` | Xung MCPWM tần số `20 kHz` điều tốc êm ái |
+| **Cổng truyền dữ liệu với Pi** | **Cổng `USB` (OTG)** | Cắm cáp dữ liệu USB từ cổng **USB OTG** của ESP32-S3 sang cổng USB của Pi 5 |
+
+---
+
+### Bước 2: Build và nạp code xuống ESP32-S3
+
+1. Copy nội dung file `ESP32_Code/esp32_main.c` đè vào file `main/main.c` (hoặc file nguồn chính) trong project **ESP-IDF** của bạn.
+   *(Lưu ý: Code mới đã gỡ bỏ hoàn toàn Wi-Fi và MQTT nên không cần file chứng chỉ `emqxsl_ca.crt` nữa).*
+2. Cắm cáp nạp vào ESP32-S3, mở **ESP-IDF PowerShell / Terminal** tại thư mục project ESP-IDF và chạy:
+   ```bash
+   idf.py set-target esp32s3
+   idf.py build
+   idf.py -p COMx flash
+   ```
+   *(Thay `COMx` bằng cổng COM của ESP32-S3 trên Windows, ví dụ `COM5`).*
+
+---
+
+### Bước 3: Kết nối ESP32-S3 với Raspberry Pi 5
+
+1. Cấp nguồn cho hệ thống băng tải, cảm biến và van khí nén.
+2. Cắm cáp USB từ cổng **USB (Native USB OTG)** trên bo ESP32-S3 sang một cổng USB bất kỳ trên **Raspberry Pi 5**.
+3. Kiểm tra nhanh trên Pi xem đã nhận cổng `/dev/ttyACM0` chưa:
+   ```bash
+   ls /dev/ttyACM*
+   ```
+   Nếu hiện `/dev/ttyACM0` là kết nối USB đã sẵn sàng!
+
+---
+
+### Bước 4: Khởi chạy chương trình trên Raspberry Pi 5
+
+1. Chạy chương trình nhận diện & Web Server trên Pi:
+   ```bash
+   cd ~/Desktop/3dshapes_detection
+   source .venv_ncnn/bin/activate
+   python realtime_detectionv2.py
+   ```
+   Terminal sẽ báo:
+   ```text
+   [WEB] Dashboard đang chạy tại: http://192.168.x.x:8080
+   [USB] Connected to ESP32 on /dev/ttyACM0
+   ```
+2. Nhấn **nút START (`GPIO 6`)** trên tủ điện băng tải. Băng tải sẽ tăng tốc êm lên mức mặc định **Medium (`65% PWM`)**.
+
+---
+
+### Bước 5: Giám sát & điều khiển từ xa trên Web Dashboard
+
+1. Mở trình duyệt trên điện thoại hoặc máy tính cùng mạng Wi-Fi, vào địa chỉ:
+   ```text
+   http://<IP-cua-Pi>:8080
+   ```
+2. Trên giao diện Web bạn có thể:
+   * Xem trực tiếp **số lượng `Cuboid`, `Cube`, `Cylinder` đã được đẩy vào khay** (chỉ tăng khi xilanh thực sự kích hoạt đẩy vật và ESP32 gửi phản hồi về Pi).
+   * Theo dõi **vận tốc băng tải hiện tại (`m/s`)** và bấm chuyển đổi tức thì giữa 3 mức **Slow (`0.10 m/s`)**, **Medium (`0.13 m/s`)**, **Fast (`0.16 m/s`)**.
+   * Xem đèn trạng thái `Xilanh 1, 2, 3`, chuỗi phản hồi gốc từ ESP32 và nhật ký thời gian đẩy hàng.
+   * Bấm **Đặt lại bộ đếm** khi bắt đầu mẻ hàng mới.
+
+---
+
+## 5. Tóm tắt giao thức USB giữa Raspberry Pi 5 và ESP32-S3
+
+* **Từ Raspberry Pi 5 gửi xuống ESP32-S3:**
+  * Báo phát hiện vật mới: `{"event":"new_object","class_id":"0"}` (`"0"`=Cuboid, `"1"`=Cube, `"2"`=Cylinder)
+  * Đổi mức tốc độ băng tải: `{"event":"set_speed","level":"fast","speed":80}` (`slow`=50, `medium`=65, `fast`=80)
+  * Chạy / dừng từ xa (tùy chọn): `{"event":"set_state","running":true}`
+* **Từ ESP32-S3 phản hồi lên Raspberry Pi 5:**
+  * Xác nhận lệnh nhận được: `ACK:<chuỗi_json>`
+  * Xác nhận xilanh vừa đẩy vật vào khay:
+    ```text
+    xilanh1:y, xilanh2:n, xilanh3:n, class_id:0
+    ```
+  * Cập nhật tốc độ băng tải định kỳ:
+    ```json
+    {"event":"telemetry","speed":65.0,"target_speed":65,"mode":"automatic","running":true}
+    ```
+
+---
+
+## 6. Hiệu chỉnh thông số thực tế & Xử lý lỗi thường gặp
+
+* **Hiệu chỉnh đơn vị `m/s` sát thực tế băng tải:**
+  Đo quãng đường vật đi được trên băng tải trong 5 giây ở mức `Medium (65% PWM)` để suy ra vận tốc ở 100% PWM, sau đó sửa hằng số `MAX_SPEED_AT_100_PWM_MS` trong `pi_esp32_comm.py` và `web/server.py`.
+* **Hiệu chỉnh thời điểm xilanh đẩy vật:**
+  Nếu thay đổi tốc độ băng tải làm xilanh đẩy sớm hoặc muộn hơn tâm vật, chỉnh 2 hằng số `position_delay_1` (cảm biến 1 $\rightarrow$ xilanh 1) và `position_delay` (cảm biến 2, 3 $\rightarrow$ xilanh 2, 3) ở đầu file `ESP32_Code/esp32_main.c`.
+* **Không mở được Web từ điện thoại / laptop:**
+  Kiểm tra điện thoại/laptop đang bắt **cùng mạng Wi-Fi** với Raspberry Pi 5, và dùng lệnh `hostname -I` trên Pi để lấy đúng địa chỉ IP hiện tại (kèm cổng `:8080`).
+* **Cắm ESP32 nhưng Pi vẫn báo `[VIRTUAL ESP32]`:**
+  Kiểm tra bạn đã cắm đúng vào cổng ghi chữ **USB / OTG** trên bo ESP32-S3 (không phải cổng `UART/COM` chỉ dùng nạp code) và dây cáp USB có truyền dữ liệu (không phải cáp chỉ sạc).

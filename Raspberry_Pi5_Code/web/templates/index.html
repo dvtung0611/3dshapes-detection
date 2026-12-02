@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Giám Sát Phân Loại Vật Thể 3D | Raspberry Pi 5 &amp; ESP32</title>
+    <link rel="stylesheet" href="static/css/style.css" />
+</head>
+<body>
+    <!-- TOAST NOTIFICATION -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <div class="app-container">
+        <!-- HEADER -->
+        <header class="top-bar">
+            <div class="brand">
+                <div class="brand-icon" aria-hidden="true">
+                    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M16 3L28 9.5V22.5L16 29L4 22.5V9.5L16 3Z" />
+                        <path d="M16 16L28 9.5M16 16V29M16 16L4 9.5" />
+                    </svg>
+                </div>
+                <div>
+                    <h1>Hệ Thống Phân Loại Vật Thể 3D</h1>
+                    <p class="subtitle">Giám sát &amp; điều khiển từ xa — Raspberry Pi 5 &amp; ESP32-S3</p>
+                </div>
+            </div>
+
+            <div class="header-actions">
+                <div class="status-pills">
+                    <span id="web-conn-badge" class="badge badge-connecting">
+                        <span class="dot"></span>
+                        <span id="web-conn-text">Đang kết nối Web...</span>
+                    </span>
+                    <span id="esp32-conn-badge" class="badge badge-offline">
+                        <span class="dot"></span>
+                        <span id="esp32-conn-text">ESP32: Chờ kết nối</span>
+                    </span>
+                </div>
+                <button id="btn-server-cfg" class="btn-server-cfg" type="button" style="display: none;" title="Kết nối tới Raspberry Pi Web Server thật (qua HTTPS Tunnel) hoặc dùng chế độ Demo">
+                    Kết nối Pi thật
+                </button>
+                <button id="btn-reset" class="btn-reset" type="button" title="Đặt lại số lượng đã đếm về 0">
+                    Đặt lại bộ đếm
+                </button>
+            </div>
+        </header>
+
+        <!-- MAIN GRID -->
+        <main class="dashboard-grid">
+            <!-- SECTION 1: OBJECT COUNTS PUSHED INTO TRAYS -->
+            <section class="panel counts-panel" aria-labelledby="counts-heading">
+                <div class="panel-header">
+                    <div>
+                        <h2 id="counts-heading">Số Lượng Đã Đẩy Vào Khay Hàng</h2>
+                        <p class="panel-desc">Tự động cập nhật thời gian thực khi xilanh đẩy vật vào khay</p>
+                    </div>
+                    <div class="total-pill">
+                        <span>Tổng sản lượng</span>
+                        <strong id="count-total">0</strong>
+                    </div>
+                </div>
+
+                <div class="shape-cards">
+                    <!-- CUBOID (Xilanh 1) -->
+                    <article class="shape-card card-cuboid" id="card-Cuboid">
+                        <div class="shape-card-top">
+                            <div class="shape-icon" aria-hidden="true">
+                                <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round">
+                                    <polygon points="20,8 42,16 42,32 28,40 6,32 6,16" fill="currentColor" fill-opacity="0.14" />
+                                    <polyline points="6,16 28,24 42,16" />
+                                    <line x1="28" y1="24" x2="28" y2="40" />
+                                </svg>
+                            </div>
+                            <span class="tray-tag" id="tray-Cuboid">Khay Xilanh 1</span>
+                        </div>
+                        <div class="shape-info">
+                            <h3>Cuboid</h3>
+                            <span class="shape-vi">Hình hộp chữ nhật</span>
+                        </div>
+                        <div class="shape-count" id="count-Cuboid">0</div>
+                        <div class="progress-track">
+                            <div class="progress-fill" id="bar-Cuboid" style="width: 0%"></div>
+                        </div>
+                        <div class="shape-share" id="share-Cuboid">0% tổng sản lượng</div>
+                    </article>
+
+                    <!-- CUBE (Xilanh 2) -->
+                    <article class="shape-card card-cube" id="card-Cube">
+                        <div class="shape-card-top">
+                            <div class="shape-icon" aria-hidden="true">
+                                <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round">
+                                    <polygon points="24,6 40,15 40,33 24,42 8,33 8,15" fill="currentColor" fill-opacity="0.14" />
+                                    <polyline points="8,15 24,24 40,15" />
+                                    <line x1="24" y1="24" x2="24" y2="42" />
+                                </svg>
+                            </div>
+                            <span class="tray-tag" id="tray-Cube">Khay Xilanh 2</span>
+                        </div>
+                        <div class="shape-info">
+                            <h3>Cube</h3>
+                            <span class="shape-vi">Hình lập phương</span>
+                        </div>
+                        <div class="shape-count" id="count-Cube">0</div>
+                        <div class="progress-track">
+                            <div class="progress-fill" id="bar-Cube" style="width: 0%"></div>
+                        </div>
+                        <div class="shape-share" id="share-Cube">0% tổng sản lượng</div>
+                    </article>
+
+                    <!-- CYLINDER (Xilanh 3) -->
+                    <article class="shape-card card-cylinder" id="card-Cylinder">
+                        <div class="shape-card-top">
+                            <div class="shape-icon" aria-hidden="true">
+                                <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.4">
+                                    <ellipse cx="24" cy="12" rx="14" ry="6" fill="currentColor" fill-opacity="0.18" />
+                                    <path d="M10 12V34C10 37.3 16.3 40 24 40C31.7 40 38 37.3 38 34V12" fill="currentColor" fill-opacity="0.12" />
+                                </svg>
+                            </div>
+                            <span class="tray-tag" id="tray-Cylinder">Khay Xilanh 3</span>
+                        </div>
+                        <div class="shape-info">
+                            <h3>Cylinder</h3>
+                            <span class="shape-vi">Hình trụ</span>
+                        </div>
+                        <div class="shape-count" id="count-Cylinder">0</div>
+                        <div class="progress-track">
+                            <div class="progress-fill" id="bar-Cylinder" style="width: 0%"></div>
+                        </div>
+                        <div class="shape-share" id="share-Cylinder">0% tổng sản lượng</div>
+                    </article>
+                </div>
+            </section>
+
+            <!-- SECTION 2: CONVEYOR SPEED (m/s) & 3-LEVEL CONTROL -->
+            <section class="panel speed-panel" aria-labelledby="speed-heading">
+                <div class="panel-header">
+                    <div>
+                        <h2 id="speed-heading">Tốc Độ Băng Tải</h2>
+                        <p class="panel-desc">Đơn vị vận tốc thực tế (m/s) &bull; 3 mức điều chỉnh</p>
+                    </div>
+                    <span id="mode-badge" class="mode-badge mode-stopped">Đang dừng</span>
+                </div>
+
+                <div class="gauge-wrapper">
+                    <svg class="speed-gauge" viewBox="0 0 240 148" aria-label="Đồng hồ tốc độ băng tải">
+                        <defs>
+                            <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                                <stop offset="0%" stop-color="#38bdf8" />
+                                <stop offset="55%" stop-color="#22c55e" />
+                                <stop offset="100%" stop-color="#f59e0b" />
+                            </linearGradient>
+                        </defs>
+                        <!-- Background Arc -->
+                        <path
+                            class="gauge-track"
+                            d="M 25 125 A 95 95 0 0 1 215 125"
+                            fill="none"
+                            stroke-width="16"
+                            stroke-linecap="round"
+                        />
+                        <!-- Active Value Arc (arc length = pi * 95 ≈ 298.45) -->
+                        <path
+                            id="gauge-arc"
+                            class="gauge-value"
+                            d="M 25 125 A 95 95 0 0 1 215 125"
+                            fill="none"
+                            stroke="url(#gaugeGrad)"
+                            stroke-width="16"
+                            stroke-linecap="round"
+                            stroke-dasharray="298.45"
+                            stroke-dashoffset="298.45"
+                        />
+                        <text x="16" y="144" class="gauge-limit">0.00</text>
+                        <text x="194" y="144" class="gauge-limit" id="gauge-max-label">0.20 m/s</text>
+                    </svg>
+                    <div class="gauge-center">
+                        <div class="speed-number">
+                            <span id="speed-value">0.00</span><small>m/s</small>
+                        </div>
+                        <div class="speed-pwm-tag" id="speed-pwm-tag">Medium &bull; 0% PWM</div>
+                        <div class="speed-sub" id="speed-state-label">Băng tải đang dừng</div>
+                    </div>
+                </div>
+
+                <!-- Animated Conveyor Belt Visual -->
+                <div class="belt-visualizer" aria-hidden="true">
+                    <div class="roller"></div>
+                    <div class="belt-stripes" id="belt-stripes"></div>
+                    <div class="roller"></div>
+                </div>
+
+                <!-- 3 SPEED PRESET BUTTONS -->
+                <div class="speed-presets-block">
+                    <div class="presets-title">Chọn mức tốc độ băng tải</div>
+                    <div class="speed-presets" role="group" aria-label="Chọn mức tốc độ băng tải">
+                        <button type="button" class="preset-btn" data-level="slow" id="preset-slow">
+                            <span class="preset-name">Slow</span>
+                            <span class="preset-ms" id="preset-slow-ms">0.10 m/s</span>
+                            <span class="preset-pwm">50% PWM</span>
+                        </button>
+                        <button type="button" class="preset-btn active" data-level="medium" id="preset-medium">
+                            <span class="preset-name">Medium</span>
+                            <span class="preset-ms" id="preset-medium-ms">0.13 m/s</span>
+                            <span class="preset-pwm">65% PWM</span>
+                        </button>
+                        <button type="button" class="preset-btn" data-level="fast" id="preset-fast">
+                            <span class="preset-name">Fast</span>
+                            <span class="preset-ms" id="preset-fast-ms">0.16 m/s</span>
+                            <span class="preset-pwm">80% PWM</span>
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- SECTION 3: CYLINDER FEEDBACK & RECENT LOG -->
+            <section class="panel activity-panel" aria-labelledby="activity-heading">
+                <div class="panel-header">
+                    <div>
+                        <h2 id="activity-heading">Phản Hồi Xilanh &amp; Nhật Ký Đẩy Gần Nhất</h2>
+                        <p class="panel-desc">Tín hiệu xác nhận đẩy hàng gửi về Raspberry Pi</p>
+                    </div>
+                    <code class="raw-feedback" id="last-raw-msg">Chưa có tín hiệu đẩy xilanh</code>
+                </div>
+
+                <div class="cylinder-strip">
+                    <div class="cylinder-box" id="cyl-box-1">
+                        <div class="cyl-header">
+                            <span class="cyl-name">Xilanh 1</span>
+                            <span class="cyl-lamp" id="cyl-lamp-1">N</span>
+                        </div>
+                        <div class="cyl-meta">
+                            Khay: <strong id="cyl-class-1">Cuboid</strong> &bull;
+                            Đã đẩy: <strong id="cyl-count-1">0</strong> lần
+                        </div>
+                    </div>
+
+                    <div class="cylinder-box" id="cyl-box-2">
+                        <div class="cyl-header">
+                            <span class="cyl-name">Xilanh 2</span>
+                            <span class="cyl-lamp" id="cyl-lamp-2">N</span>
+                        </div>
+                        <div class="cyl-meta">
+                            Khay: <strong id="cyl-class-2">Cube</strong> &bull;
+                            Đã đẩy: <strong id="cyl-count-2">0</strong> lần
+                        </div>
+                    </div>
+
+                    <div class="cylinder-box" id="cyl-box-3">
+                        <div class="cyl-header">
+                            <span class="cyl-name">Xilanh 3</span>
+                            <span class="cyl-lamp" id="cyl-lamp-3">N</span>
+                        </div>
+                        <div class="cyl-meta">
+                            Khay: <strong id="cyl-class-3">Cylinder</strong> &bull;
+                            Đã đẩy: <strong id="cyl-count-3">0</strong> lần
+                        </div>
+                    </div>
+                </div>
+
+                <div class="event-log-container">
+                    <ul id="event-log" class="event-log">
+                        <li class="event-empty">Đang chờ tín hiệu đẩy vật đầu tiên...</li>
+                    </ul>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="static/js/app.js"></script>
+</body>
+</html>

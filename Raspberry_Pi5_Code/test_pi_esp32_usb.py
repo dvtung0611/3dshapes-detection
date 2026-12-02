@@ -1,0 +1,45 @@
+from pi_esp32_comm import PiESP32Comm
+from web.server import start_background_web_server
+
+web_ctx = start_background_web_server(port=8080)
+esp32 = PiESP32Comm(
+    on_cylinder_push=web_ctx["on_cylinder_push"],
+    on_telemetry=web_ctx["on_telemetry"],
+)
+web_ctx["set_speed_handler"](esp32.send_speed)
+web_ctx["set_esp32_connected"](True, virtual=esp32.virtual_mode)
+
+try:
+
+    while True:
+
+        print("\n--- MENU TEST ---")
+        print("0: Cuboid   (Xilanh 1)")
+        print("1: Cube     (Xilanh 2)")
+        print("2: Cylinder (Xilanh 3)")
+        print("s: Slow     (50% PWM ~ 0.10 m/s)")
+        print("m: Medium   (65% PWM ~ 0.13 m/s)")
+        print("f: Fast     (80% PWM ~ 0.16 m/s)")
+        print("q: Quit")
+
+        choice = input("Command: ").strip().lower()
+
+        if choice == "q":
+            break
+        elif choice in ("0", "1", "2"):
+            esp32.send_object(int(choice))
+        elif choice == "s":
+            esp32.send_speed_level("slow")
+        elif choice == "m":
+            esp32.send_speed_level("medium")
+        elif choice == "f":
+            esp32.send_speed_level("fast")
+        else:
+            print("Invalid input")
+
+finally:
+
+    web_ctx["set_esp32_connected"](False)
+    if web_ctx["server"] is not None:
+        web_ctx["server"].shutdown()
+    esp32.close()
