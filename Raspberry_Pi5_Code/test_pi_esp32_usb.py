@@ -1,11 +1,15 @@
-from pi_esp32_comm import PiESP32Comm
-from web.server import start_background_web_server
+import time
+from pi_esp32_comm import CLASS_NAMES, PiESP32Comm
+from web.server import build_demo_svg_bytes, start_background_web_server
 
 web_ctx = start_background_web_server(port=8080)
+save_snapshot_fn = web_ctx.get("save_snapshot")
+on_detection_fn = web_ctx.get("on_detection")
+
 esp32 = PiESP32Comm(
     on_cylinder_push=web_ctx["on_cylinder_push"],
     on_telemetry=web_ctx["on_telemetry"],
-    on_detection=web_ctx.get("on_detection"),
+    on_detection=on_detection_fn,
     on_connection_change=web_ctx["set_esp32_connected"],
 )
 web_ctx["set_speed_handler"](esp32.send_speed)
@@ -38,7 +42,31 @@ try:
         if choice == "q":
             break
         elif choice in ("0", "1", "2"):
-            esp32.send_object(int(choice))
+            cid = int(choice)
+            shape_name = CLASS_NAMES[cid]
+            t_str = time.strftime("%H:%M:%S")
+            snap_url = None
+            if save_snapshot_fn is not None:
+                saved = save_snapshot_fn(
+                    build_demo_svg_bytes(shape_name, 0.98, t_str),
+                    shape_name,
+                    ext=".svg",
+                )
+                if saved:
+                    snap_url = saved["url"]
+                    print(f"[SNAPSHOT] {saved['filename']} ({saved['count']}/{saved['max']})")
+            if on_detection_fn is not None:
+                on_detection_fn({
+                    "stage": "confirmed",
+                    "class_id": cid,
+                    "shape": shape_name,
+                    "target_cylinder": cid + 1,
+                    "confidence": 0.98,
+                    "conveyor_running": esp32.system_running,
+                    "snapshot_url": snap_url,
+                    "timestamp": time.time(),
+                })
+            esp32.send_object(cid)
         elif choice == "s":
             esp32.send_speed_level("slow")
         elif choice == "m":

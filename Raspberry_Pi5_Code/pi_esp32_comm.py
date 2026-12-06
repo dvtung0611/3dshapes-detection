@@ -170,12 +170,14 @@ class PiESP32Comm:
         on_telemetry=None,
         on_detection=None,
         on_connection_change=None,
+        on_snapshot_capture=None,
         allow_virtual=True,
     ):
         self.on_cylinder_push = on_cylinder_push
         self.on_telemetry = on_telemetry
         self.on_detection = on_detection
         self.on_connection_change = on_connection_change
+        self.on_snapshot_capture = on_snapshot_capture
         self.allow_virtual = allow_virtual
         self._fixed_port = port
 
@@ -194,6 +196,7 @@ class PiESP32Comm:
         self.candidate_start = None
         self.object_confirmed = False
         self.sent_class = None
+        self.confirmed_snapshot_url = None
         self.dispatched_to_belt = False
         self.lost_start = None
         self._last_metrics_push = 0.0
@@ -312,6 +315,7 @@ class PiESP32Comm:
         fps=None,
         inference_ms=None,
         conveyor_running=None,
+        snapshot_url=None,
     ):
         self._last_vision_stage = stage
         if self.on_detection is None:
@@ -330,6 +334,7 @@ class PiESP32Comm:
             "fps": round(float(fps), 1) if fps is not None else None,
             "inference_ms": round(float(inference_ms), 1) if inference_ms is not None else None,
             "conveyor_running": bool(conveyor_running),
+            "snapshot_url": snapshot_url,
             "timestamp": time.time(),
         }
         try:
@@ -676,7 +681,11 @@ class PiESP32Comm:
         with self.state_lock:
             for key in self.pushed_counts:
                 self.pushed_counts[key] = 0
-        print("[COUNTS] Reset pushed object counters to 0")
+            self.confirmed_snapshot_url = None
+            # Nếu băng tải đang dừng (hoặc vật chưa gửi lệnh đẩy), cho phép Camera chụp lại snapshot mới ngay cho mẻ mới
+            if not self.system_running or not self.dispatched_to_belt:
+                self._reset_detection_unlocked()
+        print("[COUNTS] Reset pushed object counters & active snapshot reference")
         return True
 
     # --------------------------------------------------
@@ -792,14 +801,23 @@ class PiESP32Comm:
     # Call once per inference frame
     # --------------------------------------------------
 
-    def update_detection(self, class_id, confidence=None, fps=None, inference_ms=None):
+    def update_detection(
+        self,
+        class_id,
+        confidence=None,
+        fps=None,
+        inference_ms=None,
+        snapshot_fn=None,
+    ):
         """
         Xử lý kết quả nhận diện theo từng khung hình Camera:
         - Hoạt động ĐỘC LẬP 100% kể cả khi băng tải đang dừng hay đang chạy!
         - Chỉ khi băng tải đang chạy (system_running=True) mới gửi lệnh kích hoạt hàng đợi xilanh.
+        - Ngay khoảnh khắc vật thể được xác nhận (confirmed), gọi snapshot_fn chụp 1 bức ảnh đẩy lên Web.
         """
         emit_stage = None
         emit_cid = None
+        emit_snap_url = None
         should_confirm = False
         elapsed = 0.0
         now = time.monotonic()
@@ -852,6 +870,7 @@ class PiESP32Comm:
                         self._last_metrics_push = now
                         emit_stage = "confirmed"
                         emit_cid = self.sent_class
+                        emit_snap_url = self.confirmed_snapshot_url
 
         if emit_stage is not None:
             self._emit_detection(
@@ -861,6 +880,7 @@ class PiESP32Comm:
                 fps=fps,
                 inference_ms=inference_ms,
                 conveyor_running=is_running,
+                snapshot_url=emit_snap_url,
             )
             return
 
@@ -872,6 +892,7 @@ class PiESP32Comm:
                 if self.detection_enabled and not self.object_confirmed:
                     self.object_confirmed = True
                     self.sent_class = class_id
+                    self.confirmed_snapshot_url = None
                     self._last_metrics_push = now
                     is_running = bool(self.system_running)
                     need_belt_send = is_running
@@ -898,6 +919,17 @@ class PiESP32Comm:
                 )
 
             if confirmed_now:
+                captured_url = None
+                snap_cb = snapshot_fn if snapshot_fn is not None else self.on_snapshot_capture
+                if snap_cb is not None:
+                    try:
+                        captured_url = snap_cb(class_id, CLASS_NAMES.get(class_id), confidence)
+                    except Exception as snap_err:
+                        print(f"[SNAPSHOT ERROR] {snap_err}")
+                    with self.state_lock:
+                        if self.object_confirmed and self.sent_class == class_id:
+                            self.confirmed_snapshot_url = captured_url
+
                 self._emit_detection(
                     "confirmed",
                     class_id=class_id,
@@ -905,6 +937,7 @@ class PiESP32Comm:
                     fps=fps,
                     inference_ms=inference_ms,
                     conveyor_running=is_running,
+                    snapshot_url=captured_url,
                 )
 
     # --------------------------------------------------
@@ -916,6 +949,7 @@ class PiESP32Comm:
         self.candidate_start = None
         self.object_confirmed = False
         self.sent_class = None
+        self.confirmed_snapshot_url = None
         self.dispatched_to_belt = False
         self.lost_start = None
 

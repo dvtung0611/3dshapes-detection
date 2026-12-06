@@ -4,7 +4,7 @@
 import argparse
 import atexit
 import base64
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime
 import gzip
 import hashlib
@@ -35,6 +35,17 @@ import urllib.request
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
+SNAPSHOTS_DIR = Path(
+    os.environ.get("WEB_SNAPSHOTS_DIR") or (BASE_DIR.parent / "snapshots")
+).resolve()
+MAX_SNAPSHOTS = 10_000
+SNAPSHOT_EXTENSIONS = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml; charset=utf-8",
+}
 DESKTOP_DIR = Path.home() / "Desktop"
 DESKTOP_AUTH_TXT = DESKTOP_DIR / "tai_khoan_web.txt"
 DESKTOP_AUTH_JSON = DESKTOP_DIR / "tai_khoan_web.json"
@@ -239,6 +250,253 @@ class StaticAssetCache:
 
 
 asset_cache = StaticAssetCache()
+
+
+# ==================================================
+# SNAPSHOT STORAGE MANAGER (FIFO 10,000 IMAGES CAP)
+# ==================================================
+
+class SnapshotManager:
+    """
+    Quản lý thư mục riêng lưu ảnh chụp vật thể (snapshots/) trên Raspberry Pi 5:
+    - Tự động tạo thư mục snapshots/ nếu chưa có.
+    - Giữ tối đa 10.000 bức ảnh (FIFO O(1)): vượt quá 10.000 tự động xóa từ ảnh cũ nhất.
+    - Xóa sạch toàn bộ ảnh trong thư mục khi người vận hành bấm 'Làm mới mẻ' (/api/reset).
+    - Bộ đệm RAM cho 16 ảnh mới nhất giúp đẩy lên Web tức thì không tốn lượt đọc thẻ nhớ.
+    """
+
+    def __init__(self, snapshots_dir=SNAPSHOTS_DIR, max_files=MAX_SNAPSHOTS):
+        self._lock = threading.Lock()
+        self.snapshots_dir = Path(snapshots_dir).resolve()
+        self.max_files = max(1, int(max_files))
+        self._files = deque()
+        self._ram_cache = OrderedDict()
+        self._ram_cache_limit = 16
+        self._seq = 0
+        self._init_directory()
+
+    def _init_directory(self):
+        with self._lock:
+            self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+            existing = []
+            try:
+                with os.scandir(self.snapshots_dir) as it:
+                    for entry in it:
+                        if not entry.is_file():
+                            continue
+                        ext = Path(entry.name).suffix.lower()
+                        if ext not in SNAPSHOT_EXTENSIONS:
+                            continue
+                        try:
+                            st = entry.stat()
+                            existing.append((st.st_mtime_ns, entry.name))
+                        except OSError:
+                            continue
+            except OSError:
+                existing = []
+
+            existing.sort(key=lambda item: (item[0], item[1]))
+            self._files = deque(name for _, name in existing)
+            self._prune_excess_unlocked()
+
+    def _prune_excess_unlocked(self):
+        while len(self._files) > self.max_files:
+            oldest_name = self._files.popleft()
+            self._ram_cache.pop(oldest_name, None)
+            try:
+                os.unlink(self.snapshots_dir / oldest_name)
+            except OSError:
+                pass
+
+    def save_snapshot(self, image_bytes, shape_name="Object", ext=".jpg"):
+        if not image_bytes:
+            return None
+
+        ext_clean = str(ext or ".jpg").lower()
+        if not ext_clean.startswith("."):
+            ext_clean = "." + ext_clean
+        if ext_clean not in SNAPSHOT_EXTENSIONS:
+            ext_clean = ".jpg"
+
+        shape_tag = re.sub(r"[^A-Za-z0-9]+", "", str(shape_name or "Object")) or "Object"
+        content_type = SNAPSHOT_EXTENSIONS[ext_clean]
+        raw_bytes = bytes(image_bytes)
+
+        with self._lock:
+            self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+            self._seq = (self._seq + 1) % 1_000_000
+            ts_str = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            filename = f"snap_{ts_str}_{self._seq:06d}_{shape_tag}{ext_clean}"
+            target_path = self.snapshots_dir / filename
+
+            try:
+                target_path.write_bytes(raw_bytes)
+            except OSError as err:
+                print(f"[SNAPSHOT ERROR] Không thể lưu ảnh {target_path}: {err}")
+                return None
+
+            self._files.append(filename)
+            self._ram_cache[filename] = (raw_bytes, content_type)
+            while len(self._ram_cache) > self._ram_cache_limit:
+                self._ram_cache.popitem(last=False)
+
+            self._prune_excess_unlocked()
+            total_now = len(self._files)
+
+        return {
+            "filename": filename,
+            "url": f"/snapshots/{filename}",
+            "count": total_now,
+            "max": self.max_files,
+        }
+
+    def get_snapshot_bytes(self, filename):
+        clean_name = str(filename or "").strip()
+        if (
+            not clean_name
+            or "/" in clean_name
+            or "\\" in clean_name
+            or ".." in clean_name
+            or clean_name.startswith(".")
+        ):
+            return None
+
+        ext = Path(clean_name).suffix.lower()
+        content_type = SNAPSHOT_EXTENSIONS.get(ext)
+        if content_type is None:
+            return None
+
+        with self._lock:
+            cached = self._ram_cache.get(clean_name)
+            if cached is not None:
+                return cached
+
+        target = (self.snapshots_dir / clean_name).resolve()
+        if self.snapshots_dir not in target.parents or not target.is_file():
+            return None
+
+        try:
+            raw_bytes = target.read_bytes()
+        except OSError:
+            return None
+
+        return raw_bytes, content_type
+
+    def clear_all(self):
+        removed = 0
+        with self._lock:
+            self._files.clear()
+            self._ram_cache.clear()
+            self._seq = 0
+            if self.snapshots_dir.is_dir():
+                try:
+                    with os.scandir(self.snapshots_dir) as it:
+                        for entry in it:
+                            if entry.name.startswith("."):
+                                continue
+                            try:
+                                if entry.is_dir(follow_symlinks=False):
+                                    shutil.rmtree(entry.path, ignore_errors=True)
+                                else:
+                                    os.unlink(entry.path)
+                                    removed += 1
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+            else:
+                self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+        print(f"[SNAPSHOT] Đã xóa sạch {removed} ảnh trong thư mục {self.snapshots_dir}")
+        return removed
+
+    def reset_memory_state(self):
+        """Đồng bộ làm sạch bộ nhớ đệm trên tiến trình Camera khi chạy chế độ cầu nối 2 tiến trình."""
+        with self._lock:
+            self._files.clear()
+            self._ram_cache.clear()
+            self._seq = 0
+
+    def sync_external_url(self, snap_url):
+        """
+        Kiểm tra tính hợp lệ của đường dẫn /snapshots/<filename> và đồng bộ danh sách FIFO
+        khi ảnh được ghi từ tiến trình Camera cầu nối (hoặc chặn ảnh đã bị xóa do bấm 'Làm mới mẻ').
+        """
+        u = str(snap_url or "").strip()
+        if not u.startswith("/snapshots/"):
+            return True
+        clean_name = urllib.parse.unquote(u[len("/snapshots/"):]).split("?", 1)[0].strip()
+        if (
+            not clean_name
+            or "/" in clean_name
+            or "\\" in clean_name
+            or ".." in clean_name
+            or clean_name.startswith(".")
+        ):
+            return False
+
+        with self._lock:
+            if clean_name in self._ram_cache or (self._files and self._files[-1] == clean_name):
+                return True
+            target = self.snapshots_dir / clean_name
+            if not target.is_file():
+                return False
+            if clean_name not in self._files:
+                self._files.append(clean_name)
+                self._prune_excess_unlocked()
+            return True
+
+    def inspect_existing_by_shape(self, valid_shapes=("Cuboid", "Cube", "Cylinder")):
+        """Đọc lại ảnh mới nhất theo từng loại hình khối từ thư mục snapshots/ khi khởi động."""
+        pattern = re.compile(r"^snap_(\d{8}_\d{6})_\d+_\d+_([A-Za-z0-9]+)\.[A-Za-z0-9]+$")
+        valid_set = set(valid_shapes)
+        latest_overall = None
+        latest_by_shape = {s: None for s in valid_shapes}
+        counts_by_shape = {s: 0 for s in valid_shapes}
+
+        with self._lock:
+            names = list(self._files)
+
+        for fname in names:
+            m = pattern.match(fname)
+            if not m:
+                continue
+            ts_part, shape_tag = m.group(1), m.group(2)
+            if shape_tag not in valid_set:
+                continue
+            counts_by_shape[shape_tag] += 1
+            try:
+                dt = datetime.strptime(ts_part, "%Y%m%d_%H%M%S")
+                ts_val = dt.timestamp()
+                time_str = dt.strftime("%H:%M:%S")
+            except ValueError:
+                ts_val = time.time()
+                time_str = datetime.now().strftime("%H:%M:%S")
+
+            rec = {
+                "url": f"/snapshots/{fname}",
+                "filename": fname,
+                "shape": shape_tag,
+                "confidence": None,
+                "time": time_str,
+                "timestamp": ts_val,
+                "capture_seq": counts_by_shape[shape_tag],
+            }
+            latest_by_shape[shape_tag] = rec
+            latest_overall = rec
+
+        return {
+            "latest_overall": latest_overall,
+            "latest_by_shape": latest_by_shape,
+            "counts_by_shape": counts_by_shape,
+            "total": sum(counts_by_shape.values()),
+        }
+
+    def count(self):
+        with self._lock:
+            return len(self._files)
+
+
+snapshot_manager = SnapshotManager()
 
 
 # ==================================================
@@ -654,6 +912,16 @@ class SystemStateStore:
             "running": False,
         }
         self._detection_enabled = True
+        self._detected_by_shape = {
+            "Cuboid": 0,
+            "Cube": 0,
+            "Cylinder": 0,
+        }
+        self._transit_snaps = {
+            "Cuboid": deque(maxlen=16),
+            "Cube": deque(maxlen=16),
+            "Cylinder": deque(maxlen=16),
+        }
         self._vision = {
             "stage": "idle",        # "idle" | "scanning" | "confirmed" | "paused"
             "shape": None,          # "Cube" | "Cuboid" | "Cylinder" | None
@@ -663,10 +931,23 @@ class SystemStateStore:
             "fps": 0.0,
             "inference_ms": 0.0,
             "detected_total": 0,
+            "detected_by_shape": dict(self._detected_by_shape),
             "in_transit_count": 0,
             "last_detected_shape": None,
             "last_detected_at": None,
+            "snapshot_url": None,
+            "last_snapshot_url": None,
+            "last_snapshot_shape": None,
+            "last_snapshot_confidence": None,
+            "last_snapshot_at": None,
+            "last_snapshot_time": None,
         }
+        self._shape_snapshots = {
+            "Cuboid": None,
+            "Cube": None,
+            "Cylinder": None,
+        }
+        self._restore_existing_snapshots()
         self._cylinders = {
             "xilanh1": {
                 "push_count": 0,
@@ -710,6 +991,21 @@ class SystemStateStore:
         self._last_cylinder_message = None
         self._recent_events = deque(maxlen=16)
         self._started_at = time.time()
+
+    def _restore_existing_snapshots(self):
+        restored = snapshot_manager.inspect_existing_by_shape()
+        for skey, srec in restored["latest_by_shape"].items():
+            self._detected_by_shape[skey] = restored["counts_by_shape"].get(skey, 0)
+            if srec is not None:
+                self._shape_snapshots[skey] = dict(srec)
+        self._vision["detected_by_shape"] = dict(self._detected_by_shape)
+        self._vision["detected_total"] = restored["total"]
+        overall = restored["latest_overall"]
+        if overall is not None:
+            self._vision["last_snapshot_url"] = overall["url"]
+            self._vision["last_snapshot_shape"] = overall["shape"]
+            self._vision["last_snapshot_at"] = overall["timestamp"]
+            self._vision["last_snapshot_time"] = overall["time"]
 
     def set_speed_handler(self, handler):
         with self._lock:
@@ -827,6 +1123,7 @@ class SystemStateStore:
                 self._vision["class_id"] = None
                 self._vision["target_cylinder"] = None
                 self._vision["confidence"] = None
+                self._vision["snapshot_url"] = None
             if handler is None:
                 self._pending_bridge_detection_enabled = en_bool
             snapshot = self._build_snapshot_unlocked(bump_seq=True)
@@ -877,6 +1174,14 @@ class SystemStateStore:
         confidence = det.get("confidence")
         fps = det.get("fps")
         inference_ms = det.get("inference_ms")
+        snap_url = det.get("snapshot_url")
+        if isinstance(snap_url, str):
+            snap_url = snap_url.strip() or None
+        else:
+            snap_url = None
+
+        if snap_url and not snapshot_manager.sync_external_url(snap_url):
+            snap_url = None
 
         should_broadcast = False
         with self._lock:
@@ -886,27 +1191,47 @@ class SystemStateStore:
                 class_id = None
                 target_cyl = None
                 confidence = None
+                snap_url = None
 
             prev_stage = self._vision["stage"]
             prev_shape = self._vision["shape"]
+            prev_last_snap = self._vision.get("last_snapshot_url")
 
             self._vision["stage"] = stage
             self._vision["shape"] = shape
             self._vision["class_id"] = class_id
             self._vision["target_cylinder"] = target_cyl
             self._vision["confidence"] = confidence
+            if stage != "confirmed":
+                self._vision["snapshot_url"] = None
+            elif snap_url is not None:
+                self._vision["snapshot_url"] = snap_url
+
             if fps is not None:
                 self._vision["fps"] = round(float(fps), 1)
             if inference_ms is not None:
                 self._vision["inference_ms"] = round(float(inference_ms), 1)
 
-            if stage == "confirmed" and shape and (prev_stage != "confirmed" or prev_shape != shape):
+            is_new_confirmation = bool(
+                stage == "confirmed"
+                and shape
+                and (
+                    prev_stage != "confirmed"
+                    or prev_shape != shape
+                    or (snap_url is not None and snap_url != prev_last_snap)
+                )
+            )
+
+            if is_new_confirmation:
                 belt_running = bool(
                     det.get("conveyor_running")
                     if "conveyor_running" in det and det.get("conveyor_running") is not None
                     else self._conveyor["running"]
                 )
                 self._vision["detected_total"] += 1
+                if shape in self._detected_by_shape:
+                    self._detected_by_shape[shape] += 1
+                    self._vision["detected_by_shape"] = dict(self._detected_by_shape)
                 if belt_running:
                     self._vision["in_transit_count"] = min(16, self._vision["in_transit_count"] + 1)
                 self._vision["last_detected_shape"] = shape
@@ -914,6 +1239,26 @@ class SystemStateStore:
 
                 self._event_seq += 1
                 time_str = datetime.fromtimestamp(now).strftime("%H:%M:%S")
+                if snap_url:
+                    self._vision["last_snapshot_url"] = snap_url
+                    self._vision["last_snapshot_shape"] = shape
+                    self._vision["last_snapshot_confidence"] = confidence
+                    self._vision["last_snapshot_at"] = now
+                    self._vision["last_snapshot_time"] = time_str
+                    if shape in self._shape_snapshots:
+                        self._shape_snapshots[shape] = {
+                            "url": snap_url,
+                            "shape": shape,
+                            "confidence": confidence,
+                            "time": time_str,
+                            "timestamp": now,
+                            "target_cylinder": target_cyl,
+                            "conveyor_running": belt_running,
+                            "capture_seq": self._detected_by_shape.get(shape, 1),
+                        }
+                    if belt_running and shape in self._transit_snaps:
+                        self._transit_snaps[shape].append(snap_url)
+
                 conf_pct = f"{round(float(confidence) * 100)}%" if confidence is not None else ""
                 if belt_running and target_cyl:
                     dest_suffix = f" -> khay {target_cyl}"
@@ -934,6 +1279,7 @@ class SystemStateStore:
                     "conveyor_running": belt_running,
                     "shape": shape,
                     "confidence": confidence,
+                    "snapshot_url": snap_url,
                     "manual": False,
                     "virtual": self._esp32_virtual,
                     "raw": raw_desc,
@@ -966,8 +1312,13 @@ class SystemStateStore:
             if raw_msg:
                 self._last_cylinder_message = raw_msg
 
+            pushed_snap_url = None
             if shape in self._counts and not is_manual:
                 self._counts[shape] += 1
+                if shape in self._transit_snaps and self._transit_snaps[shape]:
+                    pushed_snap_url = self._transit_snaps[shape].popleft()
+                elif isinstance(self._shape_snapshots.get(shape), dict):
+                    pushed_snap_url = self._shape_snapshots[shape].get("url")
             if self._vision["in_transit_count"] > 0:
                 self._vision["in_transit_count"] -= 1
 
@@ -989,6 +1340,7 @@ class SystemStateStore:
                 "cylinders": pushed_cylinders,
                 "target_cylinder": pushed_cylinders[0] if pushed_cylinders else None,
                 "shape": shape if shape else ("Thủ công" if is_manual else "Không rõ"),
+                "snapshot_url": pushed_snap_url,
                 "manual": is_manual,
                 "virtual": is_virtual,
                 "raw": raw_msg,
@@ -1079,18 +1431,38 @@ class SystemStateStore:
             self._broadcast(snapshot)
 
     def reset_counts(self):
-        """Đặt lại bộ đếm số lượng vật thể đã đẩy về 0."""
+        """Đặt lại bộ đếm số lượng vật thể đã đẩy về 0 và xóa sạch kho ảnh snapshot trên Pi."""
+        snapshot_manager.clear_all()
         with self._lock:
             reset_handler = self._reset_handler
             for key in self._counts:
                 self._counts[key] = 0
+            for key in self._detected_by_shape:
+                self._detected_by_shape[key] = 0
+            for tq in self._transit_snaps.values():
+                tq.clear()
             for cyl in self._cylinders.values():
                 cyl["push_count"] = 0
                 cyl["last_pushed_at"] = None
+            for skey in self._shape_snapshots:
+                self._shape_snapshots[skey] = None
             self._vision["detected_total"] = 0
+            self._vision["detected_by_shape"] = dict(self._detected_by_shape)
             self._vision["in_transit_count"] = 0
             self._vision["last_detected_shape"] = None
             self._vision["last_detected_at"] = None
+            self._vision["snapshot_url"] = None
+            self._vision["last_snapshot_url"] = None
+            self._vision["last_snapshot_shape"] = None
+            self._vision["last_snapshot_confidence"] = None
+            self._vision["last_snapshot_at"] = None
+            self._vision["last_snapshot_time"] = None
+            if self._vision["stage"] == "confirmed":
+                self._vision["stage"] = "idle" if self._detection_enabled else "paused"
+                self._vision["shape"] = None
+                self._vision["class_id"] = None
+                self._vision["target_cylinder"] = None
+                self._vision["confidence"] = None
             self._recent_events.clear()
             self._last_cylinder_message = None
             if reset_handler is None:
@@ -1134,6 +1506,14 @@ class SystemStateStore:
             },
             "detection_enabled": bool(self._detection_enabled),
             "vision": dict(self._vision),
+            "shape_snapshots": {
+                k: (dict(v) if isinstance(v, dict) else None)
+                for k, v in self._shape_snapshots.items()
+            },
+            "snapshot_storage": {
+                "count": snapshot_manager.count(),
+                "max": snapshot_manager.max_files,
+            },
             "presets": {
                 k: {"pwm_percent": v, "speed_ms": pwm_to_ms(v)}
                 for k, v in SPEED_PRESETS.items()
@@ -1189,7 +1569,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
-        if self.path.startswith("/api/"):
+        if self.path.startswith("/api/") or self.path.startswith("/snapshots/"):
             return
         super().log_message(fmt, *args)
 
@@ -1243,14 +1623,17 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, data, status=HTTPStatus.OK):
         body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "private, no-store, no-cache, max-age=0")
-        self.send_header("CDN-Cache-Control", "no-store")
-        self._send_cors_headers()
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, no-store, no-cache, max-age=0")
+            self.send_header("CDN-Cache-Control", "no-store")
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
 
     def do_OPTIONS(self):
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -1276,16 +1659,19 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         use_gzip = entry["gzip"] is not None and "gzip" in accept_enc
         body = entry["gzip"] if use_gzip else entry["raw"]
 
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", entry["content_type"])
-        if use_gzip:
-            self.send_header("Content-Encoding", "gzip")
-            self.send_header("Vary", "Accept-Encoding")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("ETag", entry["etag"])
-        self.send_header("Cache-Control", "public, no-cache, must-revalidate")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", entry["content_type"])
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("ETag", entry["etag"])
+            self.send_header("Cache-Control", "public, no-cache, must-revalidate")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
 
     def do_GET(self):
         clean_path = self.path.split("?", 1)[0]
@@ -1304,6 +1690,26 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Forbidden"}, HTTPStatus.FORBIDDEN)
                 return
             self._serve_file(target)
+            return
+
+        if clean_path.startswith("/snapshots/"):
+            rel_name = urllib.parse.unquote(clean_path[len("/snapshots/"):]).strip()
+            snap_entry = snapshot_manager.get_snapshot_bytes(rel_name)
+            if snap_entry is None:
+                self._send_json({"error": "Snapshot not found"}, HTTPStatus.NOT_FOUND)
+                return
+            snap_bytes, snap_ctype = snap_entry
+            try:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", snap_ctype)
+                self.send_header("Content-Length", str(len(snap_bytes)))
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(snap_bytes)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
             return
 
         if clean_path == "/api/ws":
@@ -1342,8 +1748,13 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
     def _dispatch_control_action(self, action_name, payload):
         """Thực thi chung cho cả REST POST và WebSocket 2 chiều."""
         if action_name == "reset":
+            before_count = snapshot_manager.count()
             snapshot = state_store.reset_counts()
-            return {"ok": True, "state": snapshot}, HTTPStatus.OK
+            return {
+                "ok": True,
+                "removed_snapshots": before_count,
+                "state": snapshot,
+            }, HTTPStatus.OK
 
         if action_name == "speed":
             req_level = payload.get("level")
@@ -1896,9 +2307,11 @@ def _post_internal_event(base_url, event_type, data, callbacks):
                 detection_fn(bool(pending_det))
 
             pending_rst = reply.get("pending_reset_counts")
-            reset_fn = callbacks.get("reset")
-            if pending_rst and reset_fn is not None:
-                reset_fn()
+            if pending_rst:
+                snapshot_manager.reset_memory_state()
+                reset_fn = callbacks.get("reset")
+                if reset_fn is not None:
+                    reset_fn()
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
         pass
 
@@ -1973,6 +2386,9 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
 
         return {
             "server": None,
+            "save_snapshot": snapshot_manager.save_snapshot,
+            "clear_snapshots": snapshot_manager.clear_all,
+            "snapshots_dir": str(snapshot_manager.snapshots_dir),
             "on_cylinder_push": on_push_bridge,
             "on_telemetry": on_telemetry_bridge,
             "on_detection": on_detection_bridge,
@@ -1989,7 +2405,8 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
 
     print(
         f"[WEB] Tên miền chính thức : {PUBLIC_DOMAIN_URL}\n"
-        f"[WEB] Mạng nội bộ (LAN)   : http://{local_ip}:{port} (hoặc http://localhost:{port})"
+        f"[WEB] Mạng nội bộ (LAN)   : http://{local_ip}:{port} (hoặc http://localhost:{port})\n"
+        f"[WEB] Thư mục Snapshot    : {snapshot_manager.snapshots_dir} (Tối đa {snapshot_manager.max_files} ảnh)"
     )
     print(f"[AUTH] {auth_manager.describe_status()}")
     tunnel_manager.start_auto()
@@ -1997,6 +2414,9 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
     return {
         "server": httpd,
         "stop_tunnel": tunnel_manager.stop,
+        "save_snapshot": snapshot_manager.save_snapshot,
+        "clear_snapshots": snapshot_manager.clear_all,
+        "snapshots_dir": str(snapshot_manager.snapshots_dir),
         "on_cylinder_push": state_store.record_cylinder_push,
         "on_telemetry": state_store.record_telemetry,
         "on_detection": state_store.record_detection,
@@ -2007,6 +2427,37 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
         "set_reset_handler": state_store.set_reset_handler,
         "url": f"http://{local_ip}:{port}",
     }
+
+
+def build_demo_svg_bytes(shape_name, conf_val, time_str):
+    palette = {
+        "Cuboid": ("#7c3aed", "Cuboid - Hinh hop chu nhat", '<polygon points="150,56 260,96 260,174 190,210 90,170 90,92" fill="rgba(124,58,237,0.32)" stroke="#a78bfa" stroke-width="3"/>'),
+        "Cube": ("#0284c7", "Cube - Hinh lap phuong", '<polygon points="175,54 248,96 248,178 175,220 102,178 102,96" fill="rgba(2,132,199,0.32)" stroke="#38bdf8" stroke-width="3"/>'),
+        "Cylinder": ("#059669", "Cylinder - Hinh tru tron", '<ellipse cx="175" cy="82" rx="64" ry="24" fill="rgba(5,150,105,0.4)" stroke="#34d399" stroke-width="3"/><path d="M111 82V186C111 200 140 212 175 212C210 212 239 200 239 186V82" fill="rgba(5,150,105,0.28)" stroke="#34d399" stroke-width="3"/>'),
+    }
+    color, label_text, shape_svg = palette.get(shape_name, palette["Cube"])
+    conf_pct = round(float(conf_val or 0.96) * 100)
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 250">'
+        '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e293b"/>'
+        '</linearGradient></defs>'
+        '<rect width="350" height="250" fill="url(#bg)"/>'
+        '<line x1="0" y1="62" x2="350" y2="62" stroke="rgba(148,163,184,0.14)" stroke-dasharray="6 6"/>'
+        '<line x1="0" y1="196" x2="350" y2="196" stroke="rgba(148,163,184,0.14)" stroke-dasharray="6 6"/>'
+        f'{shape_svg}'
+        f'<rect x="74" y="40" width="202" height="186" rx="8" fill="none" stroke="{color}" stroke-width="2.5"/>'
+        f'<rect x="74" y="20" width="178" height="22" rx="5" fill="{color}"/>'
+        f'<text x="82" y="35" fill="#fff" font-family="monospace" font-size="11" font-weight="bold">{shape_name} {conf_pct}%</text>'
+        f'<text x="14" y="238" fill="#94a3b8" font-family="sans-serif" font-size="11">SNAPSHOT • {label_text} • {time_str}</text>'
+        '</svg>'
+    )
+    return svg.encode("utf-8")
+
+
+def _build_demo_svg_data_url(shape_name, conf_val, time_str):
+    svg = build_demo_svg_bytes(shape_name, conf_val, time_str).decode("utf-8")
+    return "data:image/svg+xml;utf8," + urllib.parse.quote(svg)
 
 
 def _run_demo_simulation(stop_event):
@@ -2104,16 +2555,27 @@ def _run_demo_simulation(stop_event):
                 })
             elif cycle == 6 and active_item is not None:
                 cid, shape_name, cyl_num = active_item
+                now_ts = time.time()
+                conf_val = round(random.uniform(0.93, 0.99), 2)
+                t_str = datetime.fromtimestamp(now_ts).strftime("%H:%M:%S")
+                svg_bytes = build_demo_svg_bytes(shape_name, conf_val, t_str)
+                saved_demo = snapshot_manager.save_snapshot(svg_bytes, shape_name, ext=".svg")
+                demo_snap_url = (
+                    saved_demo["url"]
+                    if saved_demo
+                    else _build_demo_svg_data_url(shape_name, conf_val, t_str)
+                )
                 state_store.record_detection({
                     "stage": "confirmed",
                     "class_id": cid,
                     "shape": shape_name,
                     "target_cylinder": cyl_num,
-                    "confidence": round(random.uniform(0.93, 0.99), 2),
+                    "confidence": conf_val,
                     "fps": round(random.uniform(23.0, 28.0), 1),
                     "inference_ms": round(random.uniform(23.0, 30.0), 1),
                     "conveyor_running": running,
-                    "timestamp": time.time(),
+                    "snapshot_url": demo_snap_url,
+                    "timestamp": now_ts,
                 })
             elif cycle == 9 and active_item is not None:
                 state_store.record_detection({
@@ -2238,6 +2700,7 @@ def main():
     print(f" Truy cập mạng LAN  : http://{local_ip}:{args.port}")
     print(f" Truy cập trên Pi   : http://localhost:{args.port}")
     print(f" Giao thức tốc độ   : WebSocket (/api/ws) + Chunked SSE (/api/events)")
+    print(f" Thư mục Snapshot   : {snapshot_manager.snapshots_dir} (Tối đa {snapshot_manager.max_files} ảnh)")
     print(f" Phân quyền         : {auth_manager.describe_status()}")
     print(" Nhấn Ctrl+C để dừng server.")
     print("=" * 64)

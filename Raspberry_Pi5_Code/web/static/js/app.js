@@ -144,6 +144,13 @@
         return proto + "//" + window.location.host + path;
     }
 
+    function resolveSnapshotUrl(rawUrl) {
+        const u = String(rawUrl || "").trim();
+        if (!u) return "";
+        if (/^(data:|blob:|https?:\/\/)/i.test(u)) return u;
+        return apiUrl(u.startsWith("/") ? u : "/" + u);
+    }
+
     // ==================================================
     // DOM ELEMENTS
     // ==================================================
@@ -185,8 +192,14 @@
 
         visionCard: document.getElementById("vision-card"),
         detectBadge: document.getElementById("detect-conn-badge"),
+        snapshotCountBadge: document.getElementById("snapshot-count-badge"),
         visionConfBadge: document.getElementById("vision-conf-badge"),
+        visionVisualArea: document.getElementById("vision-visual-area"),
+        visionRadarRing: document.getElementById("vision-radar-ring"),
         visionShapeIcon: document.getElementById("vision-shape-icon"),
+        visionSnapBtn: document.getElementById("vision-snap-btn"),
+        visionSnapImg: document.getElementById("vision-snap-img"),
+        visionSnapCaption: document.getElementById("vision-snap-caption"),
         visionStatusTitle: document.getElementById("vision-status-title"),
         visionStatusSub: document.getElementById("vision-status-sub"),
 
@@ -255,6 +268,36 @@
             Cuboid: document.getElementById("live-tag-Cuboid"),
             Cylinder: document.getElementById("live-tag-Cylinder"),
         },
+        snapSlots: {
+            Cube: document.getElementById("snap-slot-Cube"),
+            Cuboid: document.getElementById("snap-slot-Cuboid"),
+            Cylinder: document.getElementById("snap-slot-Cylinder"),
+        },
+        snapBtns: {
+            Cube: document.getElementById("snap-btn-Cube"),
+            Cuboid: document.getElementById("snap-btn-Cuboid"),
+            Cylinder: document.getElementById("snap-btn-Cylinder"),
+        },
+        snapImgs: {
+            Cube: document.getElementById("snap-img-Cube"),
+            Cuboid: document.getElementById("snap-img-Cuboid"),
+            Cylinder: document.getElementById("snap-img-Cylinder"),
+        },
+        snapEmpties: {
+            Cube: document.getElementById("snap-empty-Cube"),
+            Cuboid: document.getElementById("snap-empty-Cuboid"),
+            Cylinder: document.getElementById("snap-empty-Cylinder"),
+        },
+        snapTitles: {
+            Cube: document.getElementById("snap-title-Cube"),
+            Cuboid: document.getElementById("snap-title-Cuboid"),
+            Cylinder: document.getElementById("snap-title-Cylinder"),
+        },
+        snapSubs: {
+            Cube: document.getElementById("snap-sub-Cube"),
+            Cuboid: document.getElementById("snap-sub-Cuboid"),
+            Cylinder: document.getElementById("snap-sub-Cylinder"),
+        },
 
         // Cylinders & Timeline
         lastRawMsg: document.getElementById("last-raw-msg"),
@@ -307,6 +350,13 @@
         btnResetClose: document.getElementById("btn-reset-close"),
         btnResetCancel: document.getElementById("btn-reset-cancel"),
         btnResetConfirm: document.getElementById("btn-reset-confirm"),
+
+        // Snapshot Lightbox Modal
+        snapshotModal: document.getElementById("snapshot-modal"),
+        snapshotModalTitle: document.getElementById("snapshot-modal-title"),
+        snapshotModalMeta: document.getElementById("snapshot-modal-meta"),
+        snapshotModalImg: document.getElementById("snapshot-modal-img"),
+        btnSnapshotClose: document.getElementById("btn-snapshot-close"),
     };
 
     const protectedControls = Array.prototype.slice.call(
@@ -328,7 +378,9 @@
 
     let latestState = null;
     let previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
+    let previousSnapUrls = { Cube: "", Cuboid: "", Cylinder: "" };
     let lastEventId = 0;
+    let renderedEventSig = "";
     let isFirstRender = true;
     let cylTimers = {};
     let liveTagTimers = {};
@@ -360,6 +412,7 @@
     // Trạng thái mô phỏng phía trình duyệt (dùng trên GitHub Pages khi chưa gắn link Pi)
     const demoSim = {
         counts: { Cube: 0, Cuboid: 0, Cylinder: 0 },
+        detectedByShape: { Cube: 0, Cuboid: 0, Cylinder: 0 },
         cylCounts: { 1: 0, 2: 0, 3: 0 },
         currentPwm: DEMO_SPEED_PRESETS.medium,
         configuredPwm: DEMO_SPEED_PRESETS.medium,
@@ -374,8 +427,20 @@
             fps: 25.4,
             inference_ms: 26.2,
             in_transit_count: 0,
+            snapshot_url: null,
+            last_snapshot_url: null,
+            last_snapshot_shape: null,
+            last_snapshot_confidence: null,
+            last_snapshot_time: null,
         },
+        shapeSnapshots: {
+            Cuboid: null,
+            Cube: null,
+            Cylinder: null,
+        },
+        snapshotCount: 0,
         activeItem: null,
+        activeSnapUrl: null,
         eventSeq: 0,
         lastRaw: null,
         recentEvents: [],
@@ -548,6 +613,34 @@
 
     function closeLoginModal() {
         closeModal(els.loginModal);
+    }
+
+    function openSnapshotModal(url, titleText, metaText) {
+        const cleanUrl = resolveSnapshotUrl(url);
+        if (!cleanUrl || !els.snapshotModal || !els.snapshotModalImg) return;
+        els.snapshotModalImg.src = cleanUrl;
+        if (els.snapshotModalTitle) {
+            els.snapshotModalTitle.textContent = titleText || "Ảnh chụp vật thể từ Camera AI";
+        }
+        if (els.snapshotModalMeta) {
+            els.snapshotModalMeta.textContent = metaText || "Ảnh chụp tự động khi nhận diện vật thể";
+        }
+        openModal(els.snapshotModal, els.btnSnapshotClose);
+    }
+
+    function setImgSrcNoFlicker(imgEl, url) {
+        if (!imgEl) return;
+        if (!url) {
+            if (imgEl.dataset.currentUrl) {
+                imgEl.dataset.currentUrl = "";
+                imgEl.removeAttribute("src");
+            }
+            return;
+        }
+        if (imgEl.dataset.currentUrl !== url) {
+            imgEl.dataset.currentUrl = url;
+            imgEl.src = url;
+        }
     }
 
     function savePersistedAuth(token, username) {
@@ -1090,6 +1183,68 @@
             els.visionCard.className = "vision-widget stage-" + vStage;
         }
 
+        // Kho lưu trữ ảnh snapshot trên Pi (Tối đa 10.000 ảnh)
+        if (els.snapshotCountBadge) {
+            const snapStore = state.snapshot_storage || {};
+            const curCount = Number(snapStore.count || 0);
+            const maxCount = Number(snapStore.max || 10000);
+            els.snapshotCountBadge.textContent = `${curCount.toLocaleString("vi-VN")} / ${maxCount.toLocaleString("vi-VN")} ảnh`;
+        }
+
+        const liveSnapUrl = resolveSnapshotUrl(vision.snapshot_url || vision.last_snapshot_url);
+        const showVisionPhoto = Boolean(liveSnapUrl && vStage !== "paused");
+
+        if (els.visionVisualArea) {
+            els.visionVisualArea.classList.toggle("has-snapshot", showVisionPhoto);
+        }
+        if (els.visionRadarRing) {
+            els.visionRadarRing.style.display = showVisionPhoto ? "none" : "";
+        }
+        if (els.visionShapeIcon) {
+            els.visionShapeIcon.style.display = showVisionPhoto ? "none" : "";
+        }
+        if (els.visionSnapBtn && els.visionSnapImg) {
+            if (showVisionPhoto) {
+                setImgSrcNoFlicker(els.visionSnapImg, liveSnapUrl);
+                els.visionSnapBtn.style.display = "";
+                const snapShapeKey =
+                    vStage === "confirmed" && vShape
+                        ? vShape
+                        : vision.last_snapshot_shape || vShape || "";
+                const snapShapeVi = SHAPE_VI[snapShapeKey] || snapShapeKey || "Vật thể";
+                const snapConfVal =
+                    vStage === "confirmed" && vConfPct !== null
+                        ? vConfPct
+                        : vision.last_snapshot_confidence !== null &&
+                          vision.last_snapshot_confidence !== undefined
+                        ? Math.round(Number(vision.last_snapshot_confidence) * 100)
+                        : null;
+                const snapTimeStr = vision.last_snapshot_time || "";
+                let captionStr = "";
+                if (vStage === "scanning" && vShapeVi) {
+                    captionStr = `🔍 Đang khóa mục tiêu: ${vShapeVi}...`;
+                } else if (vStage === "confirmed") {
+                    captionStr =
+                        `📸 Vừa chụp: ${snapShapeVi}` + (snapConfVal ? ` • ${snapConfVal}%` : "");
+                } else {
+                    captionStr =
+                        `Ảnh gần nhất: ${snapShapeVi}` + (snapTimeStr ? ` • ${snapTimeStr}` : "");
+                }
+                if (els.visionSnapCaption) {
+                    els.visionSnapCaption.textContent = captionStr;
+                }
+                els.visionSnapBtn.dataset.snapUrl = liveSnapUrl;
+                els.visionSnapBtn.dataset.snapTitle = `Camera AI: ${snapShapeVi}`;
+                els.visionSnapBtn.dataset.snapMeta =
+                    (snapTimeStr ? `Chụp lúc ${snapTimeStr}` : "Ảnh chụp trực tiếp") +
+                    (snapConfVal ? ` • Độ tin cậy ${snapConfVal}%` : "");
+            } else {
+                els.visionSnapBtn.style.display = "none";
+                els.visionSnapBtn.dataset.snapUrl = "";
+                setImgSrcNoFlicker(els.visionSnapImg, "");
+            }
+        }
+
         if (vStage === "paused") {
             setVisionIcon("paused");
             els.visionConfBadge.textContent = "Tạm nghỉ";
@@ -1186,9 +1341,13 @@
             }
         }
 
+        const shapeSnaps = state.shape_snapshots || {};
+        const detectedByShape = (vision && vision.detected_by_shape) || {};
+
         SHAPES.forEach((shape) => {
             const val = counts[shape] || 0;
             const sharePct = total > 0 ? Math.round((val / total) * 100) : 0;
+            const shapeViLabel = SHAPE_VI[shape] || shape;
 
             els.counts[shape].textContent = String(val);
             els.bars[shape].style.width = sharePct + "%";
@@ -1200,6 +1359,66 @@
             if (shapeToCyl[shape]) {
                 els.trays[shape].textContent = "Khay số " + shapeToCyl[shape];
             }
+
+            // Hiển thị ảnh snapshot tương ứng trực tiếp với từng loại vật thể
+            const snapRec = shapeSnaps[shape];
+            const shapeSnapUrl = snapRec && snapRec.url ? resolveSnapshotUrl(snapRec.url) : "";
+            const slotEl = els.snapSlots[shape];
+            const btnEl = els.snapBtns[shape];
+            const imgEl = els.snapImgs[shape];
+            const emptyEl = els.snapEmpties[shape];
+            const titleEl = els.snapTitles[shape];
+            const subEl = els.snapSubs[shape];
+
+            if (shapeSnapUrl) {
+                if (slotEl) slotEl.classList.add("has-photo");
+                if (imgEl) {
+                    setImgSrcNoFlicker(imgEl, shapeSnapUrl);
+                    imgEl.style.display = "";
+                }
+                if (emptyEl) emptyEl.style.display = "none";
+                const confLabel =
+                    snapRec.confidence !== null && snapRec.confidence !== undefined
+                        ? `${Math.round(Number(snapRec.confidence) * 100)}%`
+                        : "";
+                const timeLabel = snapRec.time ? `Lúc ${snapRec.time}` : "Vừa chụp";
+                const capSeq = Number(snapRec.capture_seq || detectedByShape[shape] || 0);
+                const seqSuffix = capSeq > 0 ? ` #${capSeq}` : "";
+                if (titleEl) {
+                    titleEl.textContent = `Ảnh chụp ${shapeViLabel}${seqSuffix}`;
+                }
+                if (subEl) {
+                    subEl.textContent =
+                        timeLabel +
+                        (confLabel ? ` • Tin cậy ${confLabel}` : "") +
+                        " • Chạm để xem lớn";
+                }
+                if (btnEl) {
+                    btnEl.disabled = false;
+                    btnEl.dataset.snapUrl = shapeSnapUrl;
+                    btnEl.dataset.snapTitle = `Ảnh chụp: ${shapeViLabel}${seqSuffix}`;
+                    btnEl.dataset.snapMeta =
+                        timeLabel + (confLabel ? ` • Độ tin cậy ${confLabel}` : "");
+                }
+                if (!isFirstRender && shapeSnapUrl !== previousSnapUrls[shape]) {
+                    triggerPulse(els.cards[shape], "pulse", 950);
+                    triggerPulse(slotEl, "snap-flash", 1100);
+                }
+            } else {
+                if (slotEl) slotEl.classList.remove("has-photo", "snap-flash");
+                if (imgEl) {
+                    imgEl.style.display = "none";
+                    setImgSrcNoFlicker(imgEl, "");
+                }
+                if (emptyEl) emptyEl.style.display = "";
+                if (titleEl) titleEl.textContent = "Chưa có ảnh chụp";
+                if (subEl) subEl.textContent = `Tự động chụp & đẩy lên khi nhận diện ${shapeViLabel.toLowerCase()}`;
+                if (btnEl) {
+                    btnEl.disabled = true;
+                    btnEl.dataset.snapUrl = "";
+                }
+            }
+            previousSnapUrls[shape] = shapeSnapUrl;
 
             if (!isFirstRender && val > (previousCounts[shape] || 0)) {
                 triggerPulse(els.cards[shape], "pulse", 950);
@@ -1228,51 +1447,82 @@
             }
             lastEventId = newest.id;
 
-            els.eventLog.innerHTML = recentEvents
-                .map((evt) => {
-                    const viName = SHAPE_VI[evt.shape] || evt.shape || "Vật thể";
-                    if (evt.kind === "detect") {
-                        const confStr =
-                            evt.confidence !== null && evt.confidence !== undefined
-                                ? ` (${Math.round(Number(evt.confidence) * 100)}%)`
+            const nextEventSig = `${newest.id}:${recentEvents.length}:${newest.snapshot_url || ""}`;
+            if (nextEventSig !== renderedEventSig) {
+                renderedEventSig = nextEventSig;
+                els.eventLog.innerHTML = recentEvents
+                    .map((evt) => {
+                        const viName = SHAPE_VI[evt.shape] || evt.shape || "Vật thể";
+                        if (evt.kind === "detect") {
+                            const confStr =
+                                evt.confidence !== null && evt.confidence !== undefined
+                                    ? ` (${Math.round(Number(evt.confidence) * 100)}%)`
+                                    : "";
+                            let destStr = "";
+                            if (evt.conveyor_running === false) {
+                                destStr = " • Nhận diện khi băng tải đang dừng";
+                            } else if (evt.target_cylinder) {
+                                destStr = ` → điều hướng về Khay số ${evt.target_cylinder}`;
+                            }
+                            const evtSnapUrl = resolveSnapshotUrl(evt.snapshot_url);
+                            const thumbHtml = evtSnapUrl
+                                ? `<button type="button" class="evt-thumb-btn" data-snap-url="${escapeHtml(
+                                      evtSnapUrl
+                                  )}" data-snap-title="${escapeHtml(
+                                      "Ảnh chụp: " + viName
+                                  )}" data-snap-meta="${escapeHtml(
+                                      "Chụp lúc " + evt.time + confStr
+                                  )}" title="Chạm để xem ảnh chụp vật thể"><img src="${escapeHtml(
+                                      evtSnapUrl
+                                  )}" alt="${escapeHtml(viName)}" loading="lazy" /></button>`
                                 : "";
-                        let destStr = "";
-                        if (evt.conveyor_running === false) {
-                            destStr = " • Nhận diện khi băng tải đang dừng";
-                        } else if (evt.target_cylinder) {
-                            destStr = ` → điều hướng về Khay số ${evt.target_cylinder}`;
+                            return (
+                                `<li>` +
+                                `<span class="evt-left">` +
+                                `<span class="evt-time">${escapeHtml(evt.time)}</span>` +
+                                `<span class="evt-badge evt-badge-detect">AI nhận diện</span>` +
+                                thumbHtml +
+                                `<span>Phát hiện <strong>${escapeHtml(viName)}</strong>${escapeHtml(confStr)}${escapeHtml(destStr)}</span>` +
+                                `</span>` +
+                                `<span class="evt-raw">${escapeHtml(evt.raw)}</span>` +
+                                `</li>`
+                            );
                         }
+
+                        const cylLabel =
+                            evt.cylinders && evt.cylinders.length
+                                ? "Khay số " + evt.cylinders.join(", ")
+                                : "Khay hàng";
+                        const pushSnapUrl = resolveSnapshotUrl(evt.snapshot_url);
+                        const pushThumbHtml = pushSnapUrl
+                            ? `<button type="button" class="evt-thumb-btn" data-snap-url="${escapeHtml(
+                                  pushSnapUrl
+                              )}" data-snap-title="${escapeHtml(
+                                  "Ảnh vật thể vào " + cylLabel + ": " + viName
+                              )}" data-snap-meta="${escapeHtml(
+                                  "Phân loại lúc " + evt.time
+                              )}" title="Chạm để xem ảnh vật thể"><img src="${escapeHtml(
+                                  pushSnapUrl
+                              )}" alt="${escapeHtml(viName)}" loading="lazy" /></button>`
+                            : "";
                         return (
                             `<li>` +
                             `<span class="evt-left">` +
                             `<span class="evt-time">${escapeHtml(evt.time)}</span>` +
-                            `<span class="evt-badge evt-badge-detect">AI nhận diện</span>` +
-                            `<span>Phát hiện <strong>${escapeHtml(viName)}</strong>${escapeHtml(confStr)}${escapeHtml(destStr)}</span>` +
+                            `<span class="evt-badge evt-badge-push">Đã phân loại</span>` +
+                            pushThumbHtml +
+                            `<span><strong>${escapeHtml(cylLabel)}</strong> đã đón thành công <strong>${escapeHtml(viName)}</strong></span>` +
                             `</span>` +
                             `<span class="evt-raw">${escapeHtml(evt.raw)}</span>` +
                             `</li>`
                         );
-                    }
-
-                    const cylLabel =
-                        evt.cylinders && evt.cylinders.length
-                            ? "Khay số " + evt.cylinders.join(", ")
-                            : "Khay hàng";
-                    return (
-                        `<li>` +
-                        `<span class="evt-left">` +
-                        `<span class="evt-time">${escapeHtml(evt.time)}</span>` +
-                        `<span class="evt-badge evt-badge-push">Đã phân loại</span>` +
-                        `<span><strong>${escapeHtml(cylLabel)}</strong> đã đón thành công <strong>${escapeHtml(viName)}</strong></span>` +
-                        `</span>` +
-                        `<span class="evt-raw">${escapeHtml(evt.raw)}</span>` +
-                        `</li>`
-                    );
-                })
-                .join("");
-        } else {
+                    })
+                    .join("");
+            }
+        } else if (renderedEventSig !== "empty") {
+            renderedEventSig = "empty";
             els.eventLog.innerHTML =
-                `<li class="event-empty">Chưa có hoạt động nào trong phiên này — Hãy bật băng tải để bắt đầu!</li>`;
+                `<li class="event-empty">Chưa có hoạt động nào trong phiên này — Hãy bật băng tải hoặc đưa vật vào Camera để bắt đầu!</li>`;
         }
 
         isFirstRender = false;
@@ -1289,6 +1539,40 @@
     // ==================================================
     // CLIENT DEMO SIMULATION (STATIC GITHUB PAGES)
     // ==================================================
+
+    function buildClientDemoSvgUrl(shapeName, confVal, timeStr) {
+        const themes = {
+            Cuboid: {
+                color: "#a78bfa",
+                box: "#7c3aed",
+                geom: '<polygon points="150,56 260,96 260,174 190,210 90,170 90,92" fill="rgba(124,58,237,0.34)" stroke="#a78bfa" stroke-width="3"/>',
+            },
+            Cube: {
+                color: "#38bdf8",
+                box: "#0284c7",
+                geom: '<polygon points="175,54 248,96 248,178 175,220 102,178 102,96" fill="rgba(2,132,199,0.34)" stroke="#38bdf8" stroke-width="3"/>',
+            },
+            Cylinder: {
+                color: "#34d399",
+                box: "#059669",
+                geom: '<ellipse cx="175" cy="82" rx="64" ry="24" fill="rgba(5,150,105,0.42)" stroke="#34d399" stroke-width="3"/><path d="M111 82V186C111 200 140 212 175 212C210 212 239 200 239 186V82" fill="rgba(5,150,105,0.28)" stroke="#34d399" stroke-width="3"/>',
+            },
+        };
+        const t = themes[shapeName] || themes.Cube;
+        const pct = Math.round(Number(confVal || 0.96) * 100);
+        const svg =
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 250">' +
+            '<rect width="350" height="250" fill="#0f172a"/>' +
+            '<line x1="0" y1="60" x2="350" y2="60" stroke="rgba(148,163,184,0.16)" stroke-dasharray="6 6"/>' +
+            '<line x1="0" y1="196" x2="350" y2="196" stroke="rgba(148,163,184,0.16)" stroke-dasharray="6 6"/>' +
+            t.geom +
+            `<rect x="74" y="40" width="202" height="186" rx="8" fill="none" stroke="${t.color}" stroke-width="2.5"/>` +
+            `<rect x="74" y="20" width="166" height="22" rx="5" fill="${t.box}"/>` +
+            `<text x="82" y="35" fill="#ffffff" font-family="monospace" font-size="11" font-weight="bold">${shapeName} ${pct}%</text>` +
+            `<text x="14" y="238" fill="#94a3b8" font-family="sans-serif" font-size="11">DEMO CAMERA • ${timeStr}</text>` +
+            "</svg>";
+        return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+    }
 
     function buildDemoSnapshot() {
         const total =
@@ -1314,7 +1598,18 @@
                 enabled: demoSim.detectionEnabled,
             },
             detection_enabled: demoSim.detectionEnabled,
-            vision: Object.assign({}, demoSim.vision),
+            vision: Object.assign({}, demoSim.vision, {
+                detected_by_shape: Object.assign({}, demoSim.detectedByShape),
+            }),
+            shape_snapshots: {
+                Cuboid: demoSim.shapeSnapshots.Cuboid,
+                Cube: demoSim.shapeSnapshots.Cube,
+                Cylinder: demoSim.shapeSnapshots.Cylinder,
+            },
+            snapshot_storage: {
+                count: demoSim.snapshotCount,
+                max: 10000,
+            },
             presets: {
                 slow: { pwm_percent: 50, speed_ms: pwmToMs(50) },
                 medium: { pwm_percent: 65, speed_ms: pwmToMs(65) },
@@ -1364,17 +1659,36 @@
                     demoSim.vision.shape = demoSim.activeItem.name;
                     demoSim.vision.target_cylinder = demoSim.activeItem.cyl;
                     demoSim.vision.confidence = 0.89;
+                    demoSim.vision.snapshot_url = null;
                 } else if (cycle === 6 && demoSim.activeItem) {
                     const picked = demoSim.activeItem;
                     const conf = 0.94 + Math.round(Math.random() * 5) / 100;
+                    const nowStr = new Date().toTimeString().slice(0, 8);
+                    const snapDataUrl = buildClientDemoSvgUrl(picked.name, conf, nowStr);
+
                     demoSim.vision.stage = "confirmed";
                     demoSim.vision.shape = picked.name;
                     demoSim.vision.target_cylinder = picked.cyl;
                     demoSim.vision.confidence = conf;
                     demoSim.vision.in_transit_count = demoSim.running ? 1 : 0;
+                    demoSim.vision.snapshot_url = snapDataUrl;
+                    demoSim.vision.last_snapshot_url = snapDataUrl;
+                    demoSim.vision.last_snapshot_shape = picked.name;
+                    demoSim.vision.last_snapshot_confidence = conf;
+                    demoSim.vision.last_snapshot_time = nowStr;
+                    demoSim.snapshotCount = Math.min(10000, demoSim.snapshotCount + 1);
+                    demoSim.detectedByShape[picked.name] =
+                        (demoSim.detectedByShape[picked.name] || 0) + 1;
+                    demoSim.activeSnapUrl = snapDataUrl;
+                    demoSim.shapeSnapshots[picked.name] = {
+                        url: snapDataUrl,
+                        shape: picked.name,
+                        confidence: conf,
+                        time: nowStr,
+                        capture_seq: demoSim.detectedByShape[picked.name],
+                    };
 
                     demoSim.eventSeq += 1;
-                    const nowStr = new Date().toTimeString().slice(0, 8);
                     demoSim.recentEvents.unshift({
                         id: demoSim.eventSeq,
                         kind: "detect",
@@ -1384,6 +1698,7 @@
                         conveyor_running: demoSim.running,
                         shape: picked.name,
                         confidence: conf,
+                        snapshot_url: snapDataUrl,
                         raw: demoSim.running
                             ? `camera:${picked.name.toLowerCase()} -> khay ${picked.cyl}`
                             : `camera:${picked.name.toLowerCase()} [băng dừng]`,
@@ -1393,6 +1708,7 @@
                     demoSim.vision.stage = "idle";
                     demoSim.vision.shape = null;
                     demoSim.vision.confidence = null;
+                    demoSim.vision.snapshot_url = null;
                 } else if (cycle === 12 && demoSim.activeItem) {
                     if (demoSim.running) {
                         const picked = demoSim.activeItem;
@@ -1415,11 +1731,13 @@
                             time: nowStr,
                             cylinders: [picked.cyl],
                             shape: picked.name,
+                            snapshot_url: demoSim.activeSnapUrl,
                             raw: rawLine,
                         });
                         if (demoSim.recentEvents.length > 16) demoSim.recentEvents.pop();
                     }
                     demoSim.activeItem = null;
+                    demoSim.activeSnapUrl = null;
                 }
             } else {
                 demoSim.activeItem = null;
@@ -1684,15 +2002,29 @@
 
     async function executeResetCounts() {
         closeModal(els.resetModal);
+        closeModal(els.snapshotModal);
+        if (els.snapshotModalImg) {
+            els.snapshotModalImg.removeAttribute("src");
+        }
 
         if (runtimeCfg.demoMode) {
             demoSim.counts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
+            demoSim.detectedByShape = { Cube: 0, Cuboid: 0, Cylinder: 0 };
             demoSim.cylCounts = { 1: 0, 2: 0, 3: 0 };
+            demoSim.shapeSnapshots = { Cuboid: null, Cube: null, Cylinder: null };
+            demoSim.snapshotCount = 0;
+            demoSim.activeSnapUrl = null;
+            demoSim.vision.snapshot_url = null;
+            demoSim.vision.last_snapshot_url = null;
+            demoSim.vision.last_snapshot_shape = null;
+            demoSim.vision.last_snapshot_confidence = null;
+            demoSim.vision.last_snapshot_time = null;
             demoSim.lastRaw = null;
             demoSim.recentEvents = [];
             previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
+            previousSnapUrls = { Cube: "", Cuboid: "", Cylinder: "" };
             renderState(buildDemoSnapshot());
-            showToast("✨ Đã làm mới bộ đếm cho mẻ hàng mới", false);
+            showToast("✨ Đã làm mới mẻ hàng & xóa sạch thư mục ảnh snapshot", false);
             return;
         }
 
@@ -1704,8 +2036,14 @@
             }
             if (reply.ok) {
                 previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
+                previousSnapUrls = { Cube: "", Cuboid: "", Cylinder: "" };
                 if (reply.state) renderState(reply.state);
-                showToast("✨ Đã làm mới bộ đếm cho mẻ hàng mới", false);
+                const removedCnt = Number(reply.removed_snapshots || 0);
+                const msg =
+                    removedCnt > 0
+                        ? `✨ Đã làm mới mẻ hàng & xóa sạch ${removedCnt.toLocaleString("vi-VN")} ảnh snapshot trên Pi`
+                        : "✨ Đã làm mới mẻ hàng & dọn sạch thư mục ảnh snapshot trên Pi";
+                showToast(msg, false);
             }
         } catch (_err) {
             showToast("Không thể kết nối tới Server để làm mới bộ đếm", true);
@@ -1924,7 +2262,7 @@
     if (els.btnLoginClose) els.btnLoginClose.addEventListener("click", closeLoginModal);
     if (els.btnLoginCancel) els.btnLoginCancel.addEventListener("click", closeLoginModal);
 
-    [els.loginModal, els.serverModal, els.resetModal].forEach((modalEl) => {
+    [els.loginModal, els.serverModal, els.resetModal, els.snapshotModal].forEach((modalEl) => {
         if (!modalEl) return;
         modalEl.addEventListener("click", function (evt) {
             if (evt.target === modalEl) closeModal(modalEl);
@@ -1933,11 +2271,95 @@
 
     document.addEventListener("keydown", function (evt) {
         if (evt.key === "Escape") {
-            [els.loginModal, els.serverModal, els.resetModal].forEach((m) => {
+            [els.loginModal, els.serverModal, els.resetModal, els.snapshotModal].forEach((m) => {
                 if (m && m.classList.contains("open")) closeModal(m);
             });
         }
     });
+
+    if (els.btnSnapshotClose) {
+        els.btnSnapshotClose.addEventListener("click", function () {
+            closeModal(els.snapshotModal);
+        });
+    }
+
+    if (els.visionSnapImg) {
+        els.visionSnapImg.addEventListener("error", function () {
+            els.visionSnapImg.dataset.currentUrl = "";
+            if (els.visionSnapBtn) {
+                els.visionSnapBtn.style.display = "none";
+                els.visionSnapBtn.dataset.snapUrl = "";
+            }
+            if (els.visionVisualArea) els.visionVisualArea.classList.remove("has-snapshot");
+            if (els.visionRadarRing) els.visionRadarRing.style.display = "";
+            if (els.visionShapeIcon) els.visionShapeIcon.style.display = "";
+        });
+    }
+
+    if (els.visionSnapBtn) {
+        els.visionSnapBtn.addEventListener("click", function () {
+            if (els.visionSnapBtn.dataset.snapUrl) {
+                openSnapshotModal(
+                    els.visionSnapBtn.dataset.snapUrl,
+                    els.visionSnapBtn.dataset.snapTitle,
+                    els.visionSnapBtn.dataset.snapMeta
+                );
+            }
+        });
+    }
+
+    SHAPES.forEach((shape) => {
+        const snapBtn = els.snapBtns[shape];
+        const snapImg = els.snapImgs[shape];
+        if (snapImg) {
+            snapImg.addEventListener("error", function () {
+                snapImg.dataset.currentUrl = "";
+                snapImg.style.display = "none";
+                if (els.snapEmpties[shape]) els.snapEmpties[shape].style.display = "";
+                if (els.snapSlots[shape]) els.snapSlots[shape].classList.remove("has-photo");
+                if (snapBtn) {
+                    snapBtn.disabled = true;
+                    snapBtn.dataset.snapUrl = "";
+                }
+            });
+        }
+        if (snapBtn) {
+            snapBtn.addEventListener("click", function () {
+                if (snapBtn.dataset.snapUrl) {
+                    openSnapshotModal(
+                        snapBtn.dataset.snapUrl,
+                        snapBtn.dataset.snapTitle,
+                        snapBtn.dataset.snapMeta
+                    );
+                }
+            });
+        }
+    });
+
+    if (els.eventLog) {
+        els.eventLog.addEventListener(
+            "error",
+            function (evt) {
+                if (evt.target && evt.target.tagName === "IMG") {
+                    const btn = evt.target.closest ? evt.target.closest(".evt-thumb-btn") : null;
+                    if (btn) btn.style.display = "none";
+                }
+            },
+            true
+        );
+        els.eventLog.addEventListener("click", function (evt) {
+            const thumbBtn = evt.target && evt.target.closest
+                ? evt.target.closest(".evt-thumb-btn")
+                : null;
+            if (thumbBtn && thumbBtn.dataset.snapUrl) {
+                openSnapshotModal(
+                    thumbBtn.dataset.snapUrl,
+                    thumbBtn.dataset.snapTitle,
+                    thumbBtn.dataset.snapMeta
+                );
+            }
+        });
+    }
 
     if (els.loginPassword && !SUPPORTS_CSS_PW_MASK) {
         els.loginPassword.type = "password";

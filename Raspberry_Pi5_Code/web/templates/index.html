@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Trạm Phân Loại Thông Minh | 3dshapes-detection.online</title>
-    <link rel="stylesheet" href="static/css/style.css?v=20261206b" />
+    <link rel="stylesheet" href="static/css/style.css?v=20261207a" />
 </head>
 <body>
     <!-- AMBIENT SKY BACKGROUND ORBS -->
@@ -132,18 +132,21 @@
                 </div>
             </div>
 
-            <!-- LIVE AI CAMERA RADAR WIDGET -->
+            <!-- LIVE AI CAMERA RADAR & SNAPSHOT WIDGET -->
             <div id="vision-card" class="vision-widget stage-idle" aria-live="polite">
                 <div class="vision-top">
                     <span class="vision-title">
                         <span id="detect-conn-badge" class="vision-dot dot-online"></span>
                         Góc nhìn Camera AI
                     </span>
-                    <span id="vision-conf-badge" class="vision-conf">Trực tiếp</span>
+                    <div class="vision-badges">
+                        <span id="snapshot-count-badge" class="snapshot-count-pill" title="Số ảnh snapshot đang lưu trong thư mục riêng trên Raspberry Pi (Tối đa 10.000 ảnh)">0 / 10.000 ảnh</span>
+                        <span id="vision-conf-badge" class="vision-conf">Trực tiếp</span>
+                    </div>
                 </div>
 
-                <div class="vision-stage-visual">
-                    <div class="vision-ring"></div>
+                <div class="vision-stage-visual" id="vision-visual-area">
+                    <div class="vision-ring" id="vision-radar-ring"></div>
                     <div id="vision-shape-icon" class="vision-shape-icon" aria-hidden="true">
                         <!-- Dynamic icon updated by JS -->
                         <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -151,11 +154,22 @@
                             <circle cx="24" cy="24" r="4" fill="currentColor" fill-opacity="0.3" />
                         </svg>
                     </div>
+
+                    <button
+                        type="button"
+                        id="vision-snap-btn"
+                        class="vision-snap-box"
+                        style="display: none;"
+                        title="Chạm để phóng to ảnh chụp vật thể vừa nhận diện"
+                    >
+                        <img id="vision-snap-img" alt="Ảnh snapshot vật thể từ Camera AI" decoding="async" />
+                        <span id="vision-snap-caption" class="vision-snap-caption">Ảnh chụp mới nhất</span>
+                    </button>
                 </div>
 
                 <div class="vision-text-group">
                     <strong id="vision-status-title" class="vision-status-title">Đang quan sát vùng nhận diện</strong>
-                    <span id="vision-status-sub" class="vision-status-sub">Đưa khối 3D vào dưới camera để nhận diện tức thì</span>
+                    <span id="vision-status-sub" class="vision-status-sub">Đưa khối 3D vào dưới camera để nhận diện &amp; chụp snapshot tức thì</span>
                 </div>
             </div>
         </section>
@@ -370,6 +384,24 @@
                             <div class="shape-count" id="count-Cuboid">0</div>
                         </div>
 
+                        <div class="shape-snap-slot" id="snap-slot-Cuboid">
+                            <button
+                                type="button"
+                                class="shape-snap-thumb-btn"
+                                id="snap-btn-Cuboid"
+                                disabled
+                                title="Chạm để phóng to ảnh chụp Hình hộp chữ nhật"
+                            >
+                                <img id="snap-img-Cuboid" class="shape-snap-img" alt="Ảnh chụp Hình hộp chữ nhật" style="display: none;" decoding="async" />
+                                <span id="snap-empty-Cuboid" class="shape-snap-placeholder" aria-hidden="true">📷</span>
+                                <span class="shape-snap-zoom" aria-hidden="true">🔍</span>
+                            </button>
+                            <div class="shape-snap-meta">
+                                <strong id="snap-title-Cuboid" class="shape-snap-title">Chưa có ảnh chụp</strong>
+                                <span id="snap-sub-Cuboid" class="shape-snap-sub">Tự động lưu khi nhận diện khối hộp</span>
+                            </div>
+                        </div>
+
                         <div class="progress-track">
                             <div class="progress-fill" id="bar-Cuboid" style="width: 0%"></div>
                         </div>
@@ -400,6 +432,24 @@
                             <div class="shape-count" id="count-Cube">0</div>
                         </div>
 
+                        <div class="shape-snap-slot" id="snap-slot-Cube">
+                            <button
+                                type="button"
+                                class="shape-snap-thumb-btn"
+                                id="snap-btn-Cube"
+                                disabled
+                                title="Chạm để phóng to ảnh chụp Hình lập phương"
+                            >
+                                <img id="snap-img-Cube" class="shape-snap-img" alt="Ảnh chụp Hình lập phương" style="display: none;" decoding="async" />
+                                <span id="snap-empty-Cube" class="shape-snap-placeholder" aria-hidden="true">📷</span>
+                                <span class="shape-snap-zoom" aria-hidden="true">🔍</span>
+                            </button>
+                            <div class="shape-snap-meta">
+                                <strong id="snap-title-Cube" class="shape-snap-title">Chưa có ảnh chụp</strong>
+                                <span id="snap-sub-Cube" class="shape-snap-sub">Tự động lưu khi nhận diện lập phương</span>
+                            </div>
+                        </div>
+
                         <div class="progress-track">
                             <div class="progress-fill" id="bar-Cube" style="width: 0%"></div>
                         </div>
@@ -427,6 +477,24 @@
                                 <span class="shape-en">Cylinder &bull; Xilanh 3</span>
                             </div>
                             <div class="shape-count" id="count-Cylinder">0</div>
+                        </div>
+
+                        <div class="shape-snap-slot" id="snap-slot-Cylinder">
+                            <button
+                                type="button"
+                                class="shape-snap-thumb-btn"
+                                id="snap-btn-Cylinder"
+                                disabled
+                                title="Chạm để phóng to ảnh chụp Hình trụ tròn"
+                            >
+                                <img id="snap-img-Cylinder" class="shape-snap-img" alt="Ảnh chụp Hình trụ tròn" style="display: none;" decoding="async" />
+                                <span id="snap-empty-Cylinder" class="shape-snap-placeholder" aria-hidden="true">📷</span>
+                                <span class="shape-snap-zoom" aria-hidden="true">🔍</span>
+                            </button>
+                            <div class="shape-snap-meta">
+                                <strong id="snap-title-Cylinder" class="shape-snap-title">Chưa có ảnh chụp</strong>
+                                <span id="snap-sub-Cylinder" class="shape-snap-sub">Tự động lưu khi nhận diện hình trụ</span>
+                            </div>
                         </div>
 
                         <div class="progress-track">
@@ -602,7 +670,7 @@
             <div class="modal-header">
                 <div>
                     <h2 id="reset-modal-title">Bắt đầu mẻ hàng mới?</h2>
-                    <p class="modal-subtitle">Số lượng trong cả 3 khay và dòng thời gian hiện tại sẽ được đưa về 0.</p>
+                    <p class="modal-subtitle">Số lượng trong cả 3 khay, dòng thời gian và toàn bộ thư mục ảnh snapshot lưu trên Pi sẽ được xóa sạch về 0.</p>
                 </div>
                 <button type="button" id="btn-reset-close" class="modal-close" aria-label="Đóng hộp thoại">&times;</button>
             </div>
@@ -612,12 +680,29 @@
                     Giữ nguyên
                 </button>
                 <button type="button" id="btn-reset-confirm" class="btn-modal-danger">
-                    Làm mới về 0
+                    Làm mới &amp; xóa ảnh
                 </button>
             </div>
         </div>
     </div>
 
-    <script src="static/js/app.js?v=20261206b"></script>
+    <!-- MODAL 4: SNAPSHOT LIGHTBOX PREVIEW -->
+    <div id="snapshot-modal" class="modal-overlay" aria-hidden="true">
+        <div class="modal-card modal-card-lightbox" role="dialog" aria-modal="true" aria-labelledby="snapshot-modal-title">
+            <div class="modal-header">
+                <div>
+                    <h2 id="snapshot-modal-title">Ảnh chụp vật thể từ Camera AI</h2>
+                    <p id="snapshot-modal-meta" class="modal-subtitle">Chi tiết lần nhận diện</p>
+                </div>
+                <button type="button" id="btn-snapshot-close" class="modal-close" aria-label="Đóng ảnh phóng to">&times;</button>
+            </div>
+
+            <div class="lightbox-frame">
+                <img id="snapshot-modal-img" alt="Ảnh phóng to vật thể nhận diện" />
+            </div>
+        </div>
+    </div>
+
+    <script src="static/js/app.js?v=20261207a"></script>
 </body>
 </html>

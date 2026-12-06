@@ -29,6 +29,10 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
   * Vì cả Web và API cùng nằm trên `https://3dshapes-detection.online` (**Same-Origin**), trình duyệt **không bao giờ tốn bước chờ `OPTIONS` CORS Preflight**, mọi thao tác gạt công tắc đi thẳng qua kết nối `wss://3dshapes-detection.online/api/ws` trong **1 gói tin duy nhất**.
 * **Góc nhìn Mắt thần AI độc lập 100% với Băng tải & Cắm nóng USB ESP32 (`Hot-plug`):**
   * **Băng tải và Camera AI hoạt động hoàn toàn độc lập:** Khi bạn **dừng băng tải**, Camera AI vẫn tiếp tục nhận diện trực tiếp mọi khối 3D đưa vào dưới ống kính và hiển thị ngay lên Web (mà không kích hoạt nhầm xilanh); nếu vật vẫn nằm dưới Camera khi bạn bấm **Chạy băng tải**, lệnh đẩy sẽ tự động gửi xuống ESP32. Ngược lại, khi **tạm nghỉ AI**, băng tải vẫn chạy tự do bình thường.
+  * **Tự động chụp & quản lý kho ảnh Snapshot vật thể (`snapshots/` — Tối đa `10.000` ảnh):**
+    * Mỗi khi Camera AI xác nhận 1 vật thể 3D, hệ thống tự động chụp ngay 1 bức ảnh có khung nhận diện & nhãn độ tin cậy, lưu vào thư mục riêng `snapshots/` trên Raspberry Pi 5 và đẩy tức thì lên Web ứng với đúng loại vật thể (**Cuboid**, **Cube**, **Cylinder**), khung **Góc nhìn Camera AI** và **Dòng thời gian** (chạm vào ảnh để phóng to).
+    * Tự động duy trì tối đa **`10.000` bức ảnh** theo cơ chế hàng đợi **FIFO**: khi vượt quá `10.000` ảnh, hệ thống tự động xóa các bức ảnh cũ nhất trước.
+    * Khi người vận hành bấm **Làm mới mẻ**, toàn bộ thư mục `snapshots/` trên Pi cũng được xóa sạch hoàn toàn về `0` cùng với bộ đếm sản lượng.
   * **Tự động cắm nóng & kết nối lại ESP32-S3 (`USB Hot-plug`):** Ưu tiên nhận diện đúng cổng Native USB OTG (`VID 0x303A`); nếu bật Pi trước rồi mới cắm cáp USB ESP32-S3 sau (hoặc cáp bị lỏng rồi cắm lại), Pi tự động chuyển từ giả lập sang điều khiển phần cứng thật tức thì mà không cần khởi động lại chương trình.
   * Giao diện kính mờ hiện đại lấy cảm hứng từ **Ứng dụng Thời tiết & Nhà thông minh**, hỗ trợ chuyển đổi **☀️ Bầu trời sáng** / **🌙 Đêm cực quang**.
 
@@ -36,7 +40,7 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 | Quyền truy cập | Quyền hạn trên giao diện & API |
 | :--- | :--- |
 | **Người ngoài (`Khách xem` — Chưa đăng nhập)** | **Chỉ được xem trực tiếp**: theo dõi góc nhìn Camera AI trực tiếp, sản lượng 3 khay, đồng hồ vận tốc (`m/s`), trạng thái cánh tay khí nén 1/2/3 và dòng thời gian. Mọi lệnh điều khiển bị chặn `401 Unauthorized` tại cả REST API lẫn WebSocket. |
-| **Người vận hành (Đã đăng nhập)** | **Toàn quyền điều khiển độc lập**:<br>• **Băng tải chuyền (`Chạy` / `Dừng`)**: khởi động hoặc dừng băng tải an toàn từ xa *(khi dừng băng tải, Camera AI vẫn tiếp tục nhận diện trực tiếp bình thường)*.<br>• **Mắt thần AI (`Bật AI` / `Tạm nghỉ`)**: tạm dừng nhận diện AI *mà băng tải vẫn chạy bình thường*, hoặc bật lại.<br>• **Chế độ vận tốc**: chuyển đổi tức thì 3 mức `Êm ái / Tiêu chuẩn / Tăng tốc`.<br>• **Làm mới mẻ**: đặt lại bộ đếm sản lượng về `0`. |
+| **Người vận hành (Đã đăng nhập)** | **Toàn quyền điều khiển độc lập**:<br>• **Băng tải chuyền (`Chạy` / `Dừng`)**: khởi động hoặc dừng băng tải an toàn từ xa *(khi dừng băng tải, Camera AI vẫn tiếp tục nhận diện trực tiếp bình thường)*.<br>• **Mắt thần AI (`Bật AI` / `Tạm nghỉ`)**: tạm dừng nhận diện AI *mà băng tải vẫn chạy bình thường*, hoặc bật lại.<br>• **Chế độ vận tốc**: chuyển đổi tức thì 3 mức `Êm ái / Tiêu chuẩn / Tăng tốc`.<br>• **Làm mới mẻ**: đặt lại bộ đếm sản lượng về `0` và xóa sạch toàn bộ ảnh trong thư mục `snapshots/` trên Pi. |
 
 * **Bảo mật tài khoản (KHÔNG lưu trong Git — Token chữ ký HMAC bền vững):**
   * Tài khoản điều khiển chỉ lưu cục bộ ngoài màn hình Desktop của Pi tại `~/Desktop/tai_khoan_web.txt`:
@@ -61,7 +65,8 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 │   └── esp32_main.c                  # Firmware ESP-IDF cho ESP32-S3 (USB OTG, PWM, 3 cảm biến, 3 xilanh)
 ├── Raspberry_Pi5_Code/               # Toàn bộ code đặt trên Raspberry Pi 5 (~/Desktop/3dshapes_detection)
 │   ├── best_ncnn_model/              # Model YOLO11n-seg đã xuất sang định dạng NCNN
-│   ├── pi_esp32_comm.py              # Giao tiếp USB bất đồng bộ + Đẩy sự kiện AI tức thì + Giả lập ESP32
+│   ├── snapshots/                    # Thư mục riêng tự động tạo lưu tối đa 10.000 ảnh snapshot vật thể
+│   ├── pi_esp32_comm.py              # Giao tiếp USB bất đồng bộ + Đẩy sự kiện AI & Snapshot tức thì
 │   ├── realtime_detectionv2.py       # Chương trình chính: Camera + YOLO + ESP32 + Web Server cổng 8080
 │   ├── setup_cloudflare_tunnel.sh    # Script cài tự động Cloudflare Tunnel chạy ngầm cho tên miền riêng
 │   ├── test_pi_esp32_usb.py          # Công cụ test nhanh lệnh USB & Web bằng bàn phím
@@ -175,6 +180,7 @@ idf.py -p COMx flash
   * `GET /api/ws` (`wss://3dshapes-detection.online/api/ws`) — Kênh **WebSocket 2 chiều** chính (cập nhật trạng thái tức thì, đo ping `ms` và nhận lệnh điều khiển tốc độ cao).
   * `GET /api/events` — Luồng **Chunked SSE** dự phòng.
   * `GET /api/status` — Ảnh chụp trạng thái tổng hợp hiện tại.
+  * `GET /snapshots/<ten_anh>` — Phục vụ trực tiếp ảnh chụp vật thể từ bộ đệm RAM / thư mục `snapshots/`.
   * `GET /api/auth/me`, `POST /api/login`, `POST /api/logout` — Quản lý phiên đăng nhập HMAC.
 * **Yêu cầu xác thực (`401 Unauthorized` nếu chưa đăng nhập):**
   * `POST /api/conveyor`, `POST /api/detection`, `POST /api/speed`, `POST /api/reset`.

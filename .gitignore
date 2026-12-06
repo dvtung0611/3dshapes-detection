@@ -20,6 +20,10 @@ runs/segment/train/weights/last.pt
 runs/segment/train/weights/best_ncnn_model/
 yolo11n-seg.pt
 
+# Runtime object snapshots captured on Raspberry Pi
+snapshots/
+**/snapshots/
+
 # OS & IDE files
 .DS_Store
 Thumbs.db

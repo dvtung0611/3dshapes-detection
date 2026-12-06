@@ -27,6 +27,7 @@ CAMERA_HEIGHT = 480
 SHOW_MASKS = False
 SHOW_LABELS = True
 SHOW_CONFIDENCE = True
+SNAPSHOT_JPEG_QUALITY = 85
 SHOW_GUI = os.name == "nt" or bool(
     os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
 )
@@ -86,6 +87,7 @@ print("Camera started!")
 # ==========================================
 
 web_ctx = start_background_web_server(port=WEB_PORT)
+save_snapshot_fn = web_ctx.get("save_snapshot")
 
 esp32 = PiESP32Comm(
     on_cylinder_push=web_ctx["on_cylinder_push"],
@@ -286,6 +288,7 @@ try:
 
         class_id = None
         confidence = None
+        best_box_idx = None
 
         if (
             results[0].boxes is not None
@@ -295,7 +298,7 @@ try:
             boxes = results[0].boxes
 
             # Select detection with highest confidence
-            best_idx = boxes.conf.argmax().item()
+            best_idx = int(boxes.conf.argmax().item())
 
             best_conf = float(boxes.conf[best_idx].item())
 
@@ -305,13 +308,70 @@ try:
                     boxes.cls[best_idx].item()
                 )
                 confidence = best_conf
+                best_box_idx = best_idx
 
-        # Update communication state machine & push instant AI vision status to Web
+        # Update communication state machine & push instant AI vision + object snapshot to Web
+        cached_annotated = [None]
+
+        def capture_confirmed_snapshot(_cid, shape_name, conf_val):
+            if save_snapshot_fn is None:
+                return None
+            target_result = results[0]
+            if best_box_idx is not None:
+                try:
+                    target_result = results[0][best_box_idx]
+                except Exception:
+                    target_result = results[0]
+
+            annotated_snap = target_result.plot(
+                boxes=True,
+                masks=SHOW_MASKS,
+                labels=SHOW_LABELS,
+                conf=SHOW_CONFIDENCE,
+                line_width=2,
+            )
+            cached_annotated[0] = annotated_snap
+
+            snap_vis = annotated_snap.copy()
+            h_img, w_img = snap_vis.shape[:2]
+            conf_pct = int(round(float(conf_val or 0.0) * 100))
+            stamp_text = f"{shape_name or 'Object'} ({conf_pct}%) | {time.strftime('%d/%m/%Y %H:%M:%S')}"
+            overlay = snap_vis.copy()
+            cv2.rectangle(overlay, (0, max(0, h_img - 28)), (w_img, h_img), (15, 23, 42), -1)
+            cv2.addWeighted(overlay, 0.68, snap_vis, 0.32, 0, snap_vis)
+            cv2.putText(
+                snap_vis,
+                stamp_text,
+                (10, h_img - 8),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.48,
+                (248, 250, 252),
+                1,
+                cv2.LINE_AA,
+            )
+
+            ok_jpg, jpg_buf = cv2.imencode(
+                ".jpg",
+                snap_vis,
+                [int(cv2.IMWRITE_JPEG_QUALITY), SNAPSHOT_JPEG_QUALITY],
+            )
+            if not ok_jpg:
+                return None
+            saved = save_snapshot_fn(jpg_buf.tobytes(), shape_name or "Object", ext=".jpg")
+            if not saved:
+                return None
+            print(
+                f"[SNAPSHOT] {saved['filename']} -> Web "
+                f"(Saved: {saved['count']}/{saved['max']})"
+            )
+            return saved["url"]
+
         esp32.update_detection(
             class_id,
             confidence=confidence,
             fps=display_fps if display_fps > 0 else None,
             inference_ms=inference_ms,
+            snapshot_fn=capture_confirmed_snapshot,
         )
 
         # Tiny cooperative yield so WebSocket / HTTP threads never wait on GIL
@@ -324,12 +384,16 @@ try:
 
         if SHOW_GUI:
 
-            annotated_frame = results[0].plot(
-                boxes=True,
-                masks=SHOW_MASKS,
-                labels=SHOW_LABELS,
-                conf=SHOW_CONFIDENCE,
-                line_width=1
+            annotated_frame = (
+                cached_annotated[0].copy()
+                if cached_annotated[0] is not None
+                else results[0].plot(
+                    boxes=True,
+                    masks=SHOW_MASKS,
+                    labels=SHOW_LABELS,
+                    conf=SHOW_CONFIDENCE,
+                    line_width=1,
+                )
             )
 
             cv2.putText(
