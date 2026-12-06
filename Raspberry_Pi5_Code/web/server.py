@@ -2,6 +2,7 @@
 # cho Hệ Thống Phân Loại Vật Thể 3D trên Raspberry Pi 5 (Không cần cài thêm thư viện ngoài)
 
 import argparse
+import atexit
 import base64
 from collections import deque
 from datetime import datetime
@@ -14,11 +15,15 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import platform
 import queue
 import random
+import re
 import secrets
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +39,11 @@ DESKTOP_DIR = Path.home() / "Desktop"
 DESKTOP_AUTH_TXT = DESKTOP_DIR / "tai_khoan_web.txt"
 DESKTOP_AUTH_JSON = DESKTOP_DIR / "tai_khoan_web.json"
 USERS_FILE = BASE_DIR / "users.json"
+TUNNEL_TOKEN_CANDIDATES = (
+    DESKTOP_DIR / "cloudflare_token.txt",
+    BASE_DIR.parent / "cloudflare_token.txt",
+    BASE_DIR / "cloudflare_token.txt",
+)
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8080
@@ -1663,6 +1673,177 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         return conn, addr
 
 
+# ==================================================
+# AUTO CLOUDFLARE TUNNEL & WIFI LOW-LATENCY MANAGER
+# ==================================================
+
+def _optimize_linux_wifi_power_save():
+    """Tự động tắt chế độ ngủ tiết kiệm điện Wi-Fi trên Raspberry Pi 5 (nếu có quyền sudo không mật khẩu)."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        subprocess.run(
+            ["sudo", "-n", "iw", "dev", "wlan0", "set", "power_save", "off"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+class CloudflareTunnelManager:
+    """
+    Tự động kết nối tên miền https://3dshapes-detection.online ngay khi chạy realtime_detectionv2.py.
+    Đọc token từ file local (không bao giờ lưu trong Git) và tự tải cloudflared nếu Pi chưa cài.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = None
+        self._stopping = False
+        atexit.register(self.stop)
+
+    def _read_local_token(self):
+        env_tok = os.environ.get("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
+        if env_tok:
+            m = re.search(r"(eyJ[A-Za-z0-9_-]{30,})", env_tok)
+            if m:
+                return m.group(1)
+
+        for path in TUNNEL_TOKEN_CANDIDATES:
+            if not path.is_file():
+                continue
+            try:
+                raw = path.read_text(encoding="utf-8-sig").strip()
+                m = re.search(r"(eyJ[A-Za-z0-9_-]{30,})", raw)
+                if m:
+                    return m.group(1)
+            except OSError:
+                continue
+        return ""
+
+    def _is_systemd_cloudflared_running(self):
+        if not sys.platform.startswith("linux"):
+            return False
+        try:
+            res = subprocess.run(
+                ["systemctl", "is-active", "--quiet", "cloudflared"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+
+    def _ensure_cloudflared_binary(self):
+        found = shutil.which("cloudflared")
+        if found:
+            return found
+
+        local_bin = Path.home() / ".local" / "bin" / "cloudflared"
+        if local_bin.is_file() and os.access(str(local_bin), os.X_OK):
+            return str(local_bin)
+
+        if not sys.platform.startswith("linux"):
+            return None
+
+        arch = platform.machine().lower()
+        if arch in ("aarch64", "arm64"):
+            asset_name = "cloudflared-linux-arm64"
+        elif arch.startswith("arm"):
+            asset_name = "cloudflared-linux-arm"
+        elif arch in ("x86_64", "amd64"):
+            asset_name = "cloudflared-linux-amd64"
+        else:
+            return None
+
+        url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/{asset_name}"
+        try:
+            local_bin.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = local_bin.with_suffix(".tmp")
+            print(f"[TUNNEL] Đang tự động tải công cụ kết nối Cloudflare ({asset_name}) lần đầu...")
+            req = urllib.request.Request(url, headers={"User-Agent": "Pi5-Sorting-Hub/1.0"})
+            with urllib.request.urlopen(req, timeout=45.0) as resp, tmp_path.open("wb") as out_f:
+                shutil.copyfileobj(resp, out_f)
+            tmp_path.chmod(0o755)
+            tmp_path.replace(local_bin)
+            return str(local_bin)
+        except Exception as err:
+            print(f"[TUNNEL WARN] Không thể tự động tải cloudflared: {err}")
+            return None
+
+    def start_auto(self):
+        if not sys.platform.startswith("linux") and os.environ.get("FORCE_CLOUDFLARE_TUNNEL") != "1":
+            return
+
+        def _worker():
+            _optimize_linux_wifi_power_save()
+
+            if self._is_systemd_cloudflared_running():
+                print(f"[TUNNEL] Dịch vụ cloudflared đang chạy sẵn -> {PUBLIC_DOMAIN_URL}")
+                return
+
+            token = self._read_local_token()
+            if not token:
+                return
+
+            cf_bin = self._ensure_cloudflared_binary()
+            if not cf_bin:
+                return
+
+            with self._lock:
+                if self._stopping or (self._proc is not None and self._proc.poll() is None):
+                    return
+                try:
+                    proc = subprocess.Popen(
+                        [cf_bin, "tunnel", "--no-autoupdate", "run", "--token", token],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    self._proc = proc
+                except Exception as err:
+                    print(f"[TUNNEL WARN] Không thể khởi chạy cloudflared: {err}")
+                    return
+
+            announced = False
+            try:
+                if proc.stderr is not None:
+                    for line in proc.stderr:
+                        if self._stopping:
+                            break
+                        if not announced and "Registered tunnel connection" in line:
+                            announced = True
+                            print(f"[TUNNEL] Đã thông kết nối Internet: {PUBLIC_DOMAIN_URL} (Trực tuyến!)")
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def stop(self):
+        with self._lock:
+            self._stopping = True
+            proc = self._proc
+            self._proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+
+tunnel_manager = CloudflareTunnelManager()
+
+
 def _post_internal_event(base_url, event_type, data, callbacks):
     body = json.dumps({"type": event_type, "data": data}, separators=(",", ":")).encode("utf-8")
     req = urllib.request.Request(
@@ -1787,9 +1968,11 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
         f"[WEB] Mạng nội bộ (LAN)   : http://{local_ip}:{port} (hoặc http://localhost:{port})"
     )
     print(f"[AUTH] {auth_manager.describe_status()}")
+    tunnel_manager.start_auto()
 
     return {
         "server": httpd,
+        "stop_tunnel": tunnel_manager.stop,
         "on_cylinder_push": state_store.record_cylinder_push,
         "on_telemetry": state_store.record_telemetry,
         "on_detection": state_store.record_detection,
@@ -2025,6 +2208,7 @@ def main():
     print(f" Phân quyền         : {auth_manager.describe_status()}")
     print(" Nhấn Ctrl+C để dừng server.")
     print("=" * 64)
+    tunnel_manager.start_auto()
 
     try:
         httpd.serve_forever()
@@ -2032,6 +2216,7 @@ def main():
         print("\n[WEB] Đang dừng server...")
     finally:
         stop_event.set()
+        tunnel_manager.stop()
         httpd.server_close()
         if esp32_comm is not None:
             esp32_comm.close()

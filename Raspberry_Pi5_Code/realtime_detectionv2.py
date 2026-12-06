@@ -381,6 +381,8 @@ finally:
     picam2.stop()
 
     web_ctx["set_esp32_connected"](False)
+    if web_ctx.get("stop_tunnel") is not None:
+        web_ctx["stop_tunnel"]()
     if web_ctx["server"] is not None:
         web_ctx["server"].shutdown()
 

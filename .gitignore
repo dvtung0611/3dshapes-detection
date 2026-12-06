@@ -26,10 +26,15 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Local custom credentials files (never commit private passwords)
+# Local custom credentials & tunnel tokens (never commit private secrets)
 tai_khoan_web.txt
 tai_khoan_web.json
 **/tai_khoan_web.txt
 **/tai_khoan_web.json
 **/users.json
+cloudflare_token.txt
+**/cloudflare_token.txt
+*.token
+*.secret
 .env
+.env.*
