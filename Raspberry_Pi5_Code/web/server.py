@@ -1,8 +1,11 @@
-# server.py - Backend Web Server cho Hệ Thống Phân Loại Vật Thể 3D trên Raspberry Pi 5
+# server.py - Backend Web Server thời gian thực (WebSocket + Chunked SSE + REST API)
+# cho Hệ Thống Phân Loại Vật Thể 3D trên Raspberry Pi 5 (Không cần cài thêm thư viện ngoài)
 
 import argparse
+import base64
 from collections import deque
 from datetime import datetime
+import gzip
 import hashlib
 import hmac
 from http import HTTPStatus
@@ -15,6 +18,7 @@ import queue
 import random
 import secrets
 import socket
+import struct
 import sys
 import threading
 import time
@@ -44,6 +48,9 @@ SESSION_TTL_SECONDS = 12 * 3600
 LOGIN_MAX_FAILURES = 10
 LOGIN_WINDOW_SECONDS = 60.0
 PBKDF2_ITERATIONS = 120_000
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+SSE_PREAMBLE = (": stream-open " + ("." * 2048) + "\nretry: 1200\n\n").encode("ascii")
 
 # 3 mức tốc độ băng tải cố định (% PWM) và hệ số quy đổi m/s
 SPEED_PRESETS = {
@@ -76,6 +83,155 @@ def get_local_ip():
     finally:
         sock.close()
 
+
+# ==================================================
+# LOW-LEVEL RFC 6455 WEBSOCKET HELPERS (PURE STDLIB)
+# ==================================================
+
+def _read_exact(rfile, num_bytes):
+    buf = bytearray()
+    while len(buf) < num_bytes:
+        chunk = rfile.read(num_bytes - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _ws_encode_frame(payload_bytes, opcode=0x1):
+    length = len(payload_bytes)
+    header = bytearray()
+    header.append(0x80 | (opcode & 0x0F))
+    if length < 126:
+        header.append(length)
+    elif length < 65536:
+        header.append(126)
+        header.extend(struct.pack("!H", length))
+    else:
+        header.append(127)
+        header.extend(struct.pack("!Q", length))
+    return bytes(header) + payload_bytes
+
+
+def _ws_read_message(rfile):
+    """Đọc 1 thông điệp WebSocket hoàn chỉnh (hỗ trợ cả frame phân mảnh)."""
+    fragments = []
+    msg_opcode = None
+
+    while True:
+        head = _read_exact(rfile, 2)
+        if head is None:
+            return None, None
+        b1, b2 = head[0], head[1]
+        fin = (b1 & 0x80) != 0
+        opcode = b1 & 0x0F
+        masked = (b2 & 0x80) != 0
+        length = b2 & 0x7F
+
+        if length == 126:
+            ext = _read_exact(rfile, 2)
+            if ext is None:
+                return None, None
+            length = struct.unpack("!H", ext)[0]
+        elif length == 127:
+            ext = _read_exact(rfile, 8)
+            if ext is None:
+                return None, None
+            length = struct.unpack("!Q", ext)[0]
+
+        if length > 262144:
+            return 0x8, b""
+
+        mask_key = _read_exact(rfile, 4) if masked else None
+        if masked and mask_key is None:
+            return None, None
+
+        payload = _read_exact(rfile, length) if length > 0 else b""
+        if payload is None:
+            return None, None
+
+        if masked and length > 0:
+            payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+
+        # Control frames (Close=0x8, Ping=0x9, Pong=0xA) can arrive mid-fragment
+        if opcode >= 0x8:
+            return opcode, payload
+
+        if opcode != 0x0:
+            msg_opcode = opcode
+            fragments = [payload]
+        else:
+            fragments.append(payload)
+
+        if fin:
+            return (msg_opcode or 0x1), b"".join(fragments)
+
+
+# ==================================================
+# STATIC ASSET GZIP & ETAG CACHE
+# ==================================================
+
+class StaticAssetCache:
+    """Bộ nhớ đệm nén Gzip + ETag trong RAM giúp tải giao diện qua SSH Tunnel cực nhanh."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._entries = {}
+
+    def get(self, file_path, content_type=None):
+        try:
+            st = file_path.stat()
+        except OSError:
+            return None
+
+        key = str(file_path)
+        sig = (st.st_mtime_ns, st.st_size)
+
+        with self._lock:
+            cached = self._entries.get(key)
+            if cached is not None and cached["sig"] == sig:
+                return cached
+
+        raw_bytes = file_path.read_bytes()
+        if content_type is None:
+            guessed, _ = mimetypes.guess_type(key)
+            content_type = guessed or "application/octet-stream"
+            if content_type.startswith("text/") or content_type in (
+                "application/javascript",
+                "application/json",
+                "image/svg+xml",
+            ):
+                content_type += "; charset=utf-8"
+
+        compressible = any(
+            token in content_type
+            for token in ("text/", "javascript", "json", "svg", "xml")
+        )
+        gzip_bytes = (
+            gzip.compress(raw_bytes, compresslevel=6)
+            if compressible and len(raw_bytes) >= 256
+            else None
+        )
+        etag = f'W/"{st.st_mtime_ns:x}-{st.st_size:x}"'
+
+        entry = {
+            "sig": sig,
+            "raw": raw_bytes,
+            "gzip": gzip_bytes,
+            "content_type": content_type,
+            "etag": etag,
+        }
+        with self._lock:
+            self._entries[key] = entry
+        return entry
+
+
+asset_cache = StaticAssetCache()
+
+
+# ==================================================
+# AUTHENTICATION MANAGER
+# ==================================================
 
 class AuthManager:
     """Quản lý đăng nhập tài khoản/mật khẩu từ file local trên Pi (Thread-safe)."""
@@ -386,13 +542,18 @@ class AuthManager:
             self._sessions.pop(tok, None)
 
 
+# ==================================================
+# REAL-TIME SYSTEM STATE STORE
+# ==================================================
+
 class SystemStateStore:
-    """Lưu trữ trạng thái thời gian thực (Thread-safe) và phát sự kiện SSE."""
+    """Lưu trữ trạng thái thời gian thực (Thread-safe), khử nhiễu gói tin và phát sự kiện tức thì."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._subscribers = set()
         self._event_seq = 0
+        self._state_seq = 0
 
         self._counts = {
             "Cube": 0,
@@ -410,6 +571,19 @@ class SystemStateStore:
             "running": False,
         }
         self._detection_enabled = True
+        self._vision = {
+            "stage": "idle",        # "idle" | "scanning" | "confirmed" | "paused"
+            "shape": None,          # "Cube" | "Cuboid" | "Cylinder" | None
+            "class_id": None,
+            "target_cylinder": None,
+            "confidence": None,
+            "fps": 0.0,
+            "inference_ms": 0.0,
+            "detected_total": 0,
+            "in_transit_count": 0,
+            "last_detected_shape": None,
+            "last_detected_at": None,
+        }
         self._cylinders = {
             "xilanh1": {
                 "push_count": 0,
@@ -437,30 +611,36 @@ class SystemStateStore:
         self._pending_bridge_detection_enabled = None
         self._pending_bridge_reset = False
 
+        # Chống nhấp nháy trạng thái khi lệnh điều khiển vừa gửi xuống ESP32 nhưng gói telemetry cũ đang trên đường về
+        self._cmd_running_until = 0.0
+        self._cmd_running_target = None
+        self._cmd_speed_until = 0.0
+        self._cmd_speed_target = None
+
+        # Khử trùng lặp gói telemetry định kỳ không đổi để giải phóng băng thông SSH Tunnel
+        self._last_tel_sig = None
+        self._last_tel_broadcast_at = 0.0
+
         self._esp32_connected = False
         self._esp32_virtual = False
         self._last_esp32_seen = 0.0
         self._last_cylinder_message = None
-        self._recent_events = deque(maxlen=12)
+        self._recent_events = deque(maxlen=16)
         self._started_at = time.time()
 
     def set_speed_handler(self, handler):
-        """Đăng ký hàm gửi lệnh chỉnh tốc độ băng tải xuống ESP32 (hoặc Virtual ESP32)."""
         with self._lock:
             self._speed_handler = handler
 
     def set_conveyor_handler(self, handler):
-        """Đăng ký hàm chạy / dừng băng tải xuống ESP32 (hoặc Virtual ESP32)."""
         with self._lock:
             self._conveyor_handler = handler
 
     def set_detection_handler(self, handler):
-        """Đăng ký hàm bật / dừng nhận diện vật thể AI trên Raspberry Pi."""
         with self._lock:
             self._detection_handler = handler
 
     def set_reset_handler(self, handler):
-        """Đăng ký hàm đồng bộ khi đặt lại bộ đếm."""
         with self._lock:
             self._reset_handler = handler
 
@@ -471,49 +651,67 @@ class SystemStateStore:
 
         pwm_val = SPEED_PRESETS[lvl]
         target_ms = pwm_to_ms(pwm_val)
+        mono_now = time.monotonic()
 
         with self._lock:
             handler = self._speed_handler
             self._conveyor["level"] = lvl
             self._conveyor["target_percent"] = pwm_val
             self._conveyor["target_ms"] = target_ms
+            self._cmd_speed_until = mono_now + 0.9
+            self._cmd_speed_target = (lvl, pwm_val, target_ms)
+            self._last_tel_sig = None
             is_running = bool(self._conveyor["running"])
             if handler is None:
                 self._pending_bridge_speed_level = lvl
-            snapshot = self._build_snapshot_unlocked()
+            snapshot = self._build_snapshot_unlocked(bump_seq=True)
+
+        # Phát sự kiện lên Web ngay tức thì trước khi chờ callback phần cứng
+        self._broadcast(snapshot)
 
         ok = True
         if handler is not None:
             ok = bool(handler(lvl))
 
-        self._broadcast(snapshot)
         return {
             "ok": ok,
             "level": lvl,
             "pwm_percent": pwm_val,
             "speed_ms": target_ms,
             "running": is_running,
+            "state": snapshot,
         }
 
     def request_conveyor_running(self, running):
         run_bool = bool(running)
+        mono_now = time.monotonic()
 
         with self._lock:
             handler = self._conveyor_handler
             self._conveyor["running"] = run_bool
             self._conveyor["mode"] = "automatic" if run_bool else "stopped"
+            if not run_bool:
+                self._vision["in_transit_count"] = 0
+                if self._vision["stage"] in ("scanning", "confirmed"):
+                    self._vision["stage"] = "idle" if self._detection_enabled else "paused"
+                    self._vision["shape"] = None
+                    self._vision["class_id"] = None
+                    self._vision["target_cylinder"] = None
+                    self._vision["confidence"] = None
+            self._cmd_running_until = mono_now + 0.9
+            self._cmd_running_target = run_bool
+            self._last_tel_sig = None
             if handler is None:
                 self._pending_bridge_conveyor_running = run_bool
-            snapshot = self._build_snapshot_unlocked()
+            snapshot = self._build_snapshot_unlocked(bump_seq=True)
+
+        # Phát sự kiện lên Web ngay lập tức (0 ms chờ USB)
+        self._broadcast(snapshot)
 
         ok = True
         if handler is not None:
             ok = bool(handler(run_bool))
 
-        with self._lock:
-            snapshot = self._build_snapshot_unlocked()
-
-        self._broadcast(snapshot)
         return {
             "ok": ok,
             "running": run_bool,
@@ -527,15 +725,22 @@ class SystemStateStore:
         with self._lock:
             handler = self._detection_handler
             self._detection_enabled = en_bool
+            self._vision["stage"] = "idle" if en_bool else "paused"
+            if not en_bool:
+                self._vision["shape"] = None
+                self._vision["class_id"] = None
+                self._vision["target_cylinder"] = None
+                self._vision["confidence"] = None
             if handler is None:
                 self._pending_bridge_detection_enabled = en_bool
-            snapshot = self._build_snapshot_unlocked()
+            snapshot = self._build_snapshot_unlocked(bump_seq=True)
+
+        self._broadcast(snapshot)
 
         ok = True
         if handler is not None:
             ok = bool(handler(en_bool))
 
-        self._broadcast(snapshot)
         return {
             "ok": ok,
             "detection_enabled": en_bool,
@@ -562,8 +767,82 @@ class SystemStateStore:
             self._esp32_virtual = bool(virtual)
             if connected:
                 self._last_esp32_seen = time.time()
-            snapshot = self._build_snapshot_unlocked()
+            self._last_tel_sig = None
+            snapshot = self._build_snapshot_unlocked(bump_seq=True)
         self._broadcast(snapshot)
+
+    def record_detection(self, det):
+        """Cập nhật tức thì trạng thái Camera AI nhận diện vật thể 3D (trước cả khi vật tới xilanh)."""
+        now = float(det.get("timestamp") or time.time())
+        stage = str(det.get("stage") or "idle")
+        shape = det.get("shape")
+        class_id = det.get("class_id")
+        target_cyl = det.get("target_cylinder")
+        confidence = det.get("confidence")
+        fps = det.get("fps")
+        inference_ms = det.get("inference_ms")
+
+        should_broadcast = False
+        with self._lock:
+            if not self._detection_enabled and stage != "paused":
+                stage = "paused"
+                shape = None
+                class_id = None
+                target_cyl = None
+                confidence = None
+
+            prev_stage = self._vision["stage"]
+            prev_shape = self._vision["shape"]
+
+            self._vision["stage"] = stage
+            self._vision["shape"] = shape
+            self._vision["class_id"] = class_id
+            self._vision["target_cylinder"] = target_cyl
+            self._vision["confidence"] = confidence
+            if fps is not None:
+                self._vision["fps"] = round(float(fps), 1)
+            if inference_ms is not None:
+                self._vision["inference_ms"] = round(float(inference_ms), 1)
+
+            if stage == "confirmed" and shape and (prev_stage != "confirmed" or prev_shape != shape):
+                self._vision["detected_total"] += 1
+                self._vision["in_transit_count"] = min(16, self._vision["in_transit_count"] + 1)
+                self._vision["last_detected_shape"] = shape
+                self._vision["last_detected_at"] = now
+
+                self._event_seq += 1
+                time_str = datetime.fromtimestamp(now).strftime("%H:%M:%S")
+                conf_pct = f"{round(float(confidence) * 100)}%" if confidence is not None else ""
+                raw_desc = (
+                    f"camera:{shape.lower()}"
+                    + (f" ({conf_pct})" if conf_pct else "")
+                    + (f" -> khay {target_cyl}" if target_cyl else "")
+                )
+                self._recent_events.appendleft({
+                    "id": self._event_seq,
+                    "kind": "detect",
+                    "time": time_str,
+                    "timestamp": now,
+                    "cylinders": [],
+                    "target_cylinder": target_cyl,
+                    "shape": shape,
+                    "confidence": confidence,
+                    "manual": False,
+                    "virtual": self._esp32_virtual,
+                    "raw": raw_desc,
+                })
+                should_broadcast = True
+            elif stage != prev_stage or shape != prev_shape:
+                should_broadcast = True
+            elif fps is not None:
+                # Chỉ phát bản tin cập nhật FPS định kỳ nhẹ nhàng
+                should_broadcast = True
+
+            if should_broadcast:
+                snapshot = self._build_snapshot_unlocked(bump_seq=True)
+
+        if should_broadcast:
+            self._broadcast(snapshot)
 
     def record_cylinder_push(self, event):
         now = float(event.get("timestamp") or time.time())
@@ -582,6 +861,8 @@ class SystemStateStore:
 
             if shape in self._counts and not is_manual:
                 self._counts[shape] += 1
+            if self._vision["in_transit_count"] > 0:
+                self._vision["in_transit_count"] -= 1
 
             for cyl_num in pushed_cylinders:
                 cyl_key = f"xilanh{cyl_num}"
@@ -595,21 +876,24 @@ class SystemStateStore:
             time_str = datetime.fromtimestamp(now).strftime("%H:%M:%S")
             self._recent_events.appendleft({
                 "id": self._event_seq,
+                "kind": "push",
                 "time": time_str,
                 "timestamp": now,
                 "cylinders": pushed_cylinders,
+                "target_cylinder": pushed_cylinders[0] if pushed_cylinders else None,
                 "shape": shape if shape else ("Thủ công" if is_manual else "Không rõ"),
                 "manual": is_manual,
                 "virtual": is_virtual,
                 "raw": raw_msg,
             })
 
-            snapshot = self._build_snapshot_unlocked()
+            snapshot = self._build_snapshot_unlocked(bump_seq=True)
 
         self._broadcast(snapshot)
 
     def record_telemetry(self, telemetry):
         now = float(telemetry.get("timestamp") or time.time())
+        mono_now = time.monotonic()
         speed_pct = max(0.0, min(100.0, round(float(telemetry.get("speed_percent", 0.0)), 1)))
         target_pct = max(0, min(100, int(telemetry.get("target_percent", 0))))
         mode = str(telemetry.get("mode", "stopped"))
@@ -630,10 +914,33 @@ class SystemStateStore:
 
         lvl = telemetry.get("level") or level_from_pwm(target_pct if target_pct > 0 else speed_pct)
 
+        snapshot = None
         with self._lock:
+            was_connected = (
+                self._esp32_connected
+                and (now - self._last_esp32_seen) <= ESP32_STALE_SECONDS
+            )
             self._esp32_connected = True
             self._esp32_virtual = is_virtual
             self._last_esp32_seen = now
+
+            # Chống gói tin cũ đang trên đường USB ghi đè ngược lệnh vừa bấm trên Web
+            if mono_now < self._cmd_running_until and self._cmd_running_target is not None:
+                if running == self._cmd_running_target:
+                    self._cmd_running_until = 0.0
+                else:
+                    running = self._cmd_running_target
+                    mode = "automatic" if running else "stopped"
+
+            if mono_now < self._cmd_speed_until and self._cmd_speed_target is not None:
+                exp_lvl, exp_pwm, exp_ms = self._cmd_speed_target
+                if target_pct == exp_pwm:
+                    self._cmd_speed_until = 0.0
+                else:
+                    lvl = exp_lvl
+                    target_pct = exp_pwm
+                    target_ms = exp_ms
+
             self._conveyor["speed_percent"] = speed_pct
             self._conveyor["target_percent"] = target_pct
             self._conveyor["speed_ms"] = speed_ms
@@ -642,9 +949,27 @@ class SystemStateStore:
                 self._conveyor["level"] = lvl
             self._conveyor["mode"] = mode
             self._conveyor["running"] = running
-            snapshot = self._build_snapshot_unlocked()
 
-        self._broadcast(snapshot)
+            tel_sig = (
+                speed_pct,
+                target_pct,
+                running,
+                mode,
+                self._conveyor["level"],
+                is_virtual,
+            )
+            changed = tel_sig != self._last_tel_sig
+            if (
+                not was_connected
+                or changed
+                or (mono_now - self._last_tel_broadcast_at) >= 3.0
+            ):
+                self._last_tel_sig = tel_sig
+                self._last_tel_broadcast_at = mono_now
+                snapshot = self._build_snapshot_unlocked(bump_seq=changed)
+
+        if snapshot is not None:
+            self._broadcast(snapshot)
 
     def reset_counts(self):
         """Đặt lại bộ đếm số lượng vật thể đã đẩy về 0."""
@@ -655,11 +980,17 @@ class SystemStateStore:
             for cyl in self._cylinders.values():
                 cyl["push_count"] = 0
                 cyl["last_pushed_at"] = None
+            self._vision["detected_total"] = 0
+            self._vision["in_transit_count"] = 0
+            self._vision["last_detected_shape"] = None
+            self._vision["last_detected_at"] = None
             self._recent_events.clear()
             self._last_cylinder_message = None
             if reset_handler is None:
                 self._pending_bridge_reset = True
-            snapshot = self._build_snapshot_unlocked()
+            snapshot = self._build_snapshot_unlocked(bump_seq=True)
+
+        self._broadcast(snapshot)
 
         if reset_handler is not None:
             try:
@@ -667,14 +998,15 @@ class SystemStateStore:
             except Exception:
                 pass
 
-        self._broadcast(snapshot)
         return snapshot
 
     def get_snapshot(self):
         with self._lock:
             return self._build_snapshot_unlocked()
 
-    def _build_snapshot_unlocked(self):
+    def _build_snapshot_unlocked(self, bump_seq=False):
+        if bump_seq:
+            self._state_seq += 1
         now = time.time()
         is_fresh = (
             self._esp32_connected
@@ -682,6 +1014,7 @@ class SystemStateStore:
         )
         total = sum(self._counts.values())
         return {
+            "seq": self._state_seq,
             "counts": {
                 "Cube": self._counts["Cube"],
                 "Cuboid": self._counts["Cuboid"],
@@ -693,6 +1026,7 @@ class SystemStateStore:
                 "enabled": bool(self._detection_enabled),
             },
             "detection_enabled": bool(self._detection_enabled),
+            "vision": dict(self._vision),
             "presets": {
                 k: {"pwm_percent": v, "speed_ms": pwm_to_ms(v)}
                 for k, v in SPEED_PRESETS.items()
@@ -705,11 +1039,11 @@ class SystemStateStore:
             "last_cylinder_message": self._last_cylinder_message,
             "recent_events": list(self._recent_events),
             "uptime_seconds": int(now - self._started_at),
-            "updated_at": now,
+            "updated_at": round(now, 3),
         }
 
     def subscribe(self):
-        q = queue.Queue(maxsize=32)
+        q = queue.Queue(maxsize=16)
         with self._lock:
             self._subscribers.add(q)
         return q
@@ -719,7 +1053,7 @@ class SystemStateStore:
             self._subscribers.discard(q)
 
     def _broadcast(self, snapshot):
-        payload = json.dumps(snapshot, ensure_ascii=False)
+        payload = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
         with self._lock:
             subscribers = list(self._subscribers)
 
@@ -738,8 +1072,12 @@ state_store = SystemStateStore()
 auth_manager = AuthManager()
 
 
+# ==================================================
+# HTTP + WEBSOCKET + CHUNKED SSE REQUEST HANDLER
+# ==================================================
+
 class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
-    """Xử lý HTTP cho Frontend, REST API, Đăng nhập phân quyền và Server-Sent Events (SSE)."""
+    """Xử lý HTTP, REST API không cần Preflight, WebSocket 2 chiều (/api/ws) & Chunked SSE (/api/events)."""
 
     protocol_version = "HTTP/1.1"
 
@@ -748,14 +1086,25 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         super().log_message(fmt, *args)
 
-    def _extract_bearer_token(self):
+    def _extract_bearer_token(self, payload=None):
         auth_header = self.headers.get("Authorization", "").strip()
         if auth_header.lower().startswith("bearer "):
-            return auth_header[7:].strip()
+            tok = auth_header[7:].strip()
+            if tok:
+                return tok
+        if isinstance(payload, dict):
+            body_tok = str(payload.get("token") or payload.get("_token") or "").strip()
+            if body_tok:
+                return body_tok
+        if "?" in self.path:
+            query_part = self.path.split("?", 1)[1]
+            for pair in query_part.split("&"):
+                if pair.startswith("token="):
+                    return pair[6:].strip()
         return ""
 
-    def _require_auth(self):
-        token = self._extract_bearer_token()
+    def _require_auth(self, payload=None):
+        token = self._extract_bearer_token(payload)
         user = auth_manager.verify_token(token)
         if user is None:
             self._send_json(
@@ -768,42 +1117,57 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             return None
         return user
 
+    def _send_cors_headers(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+
     def _send_json(self, data, status=HTTPStatus.OK):
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self):
         self.send_response(HTTPStatus.NO_CONTENT)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def _serve_file(self, file_path, content_type=None):
-        if not file_path.is_file():
+        entry = asset_cache.get(file_path, content_type=content_type)
+        if entry is None:
             self._send_json({"error": "File not found"}, HTTPStatus.NOT_FOUND)
             return
 
-        data = file_path.read_bytes()
-        if content_type is None:
-            guessed, _ = mimetypes.guess_type(str(file_path))
-            content_type = guessed or "application/octet-stream"
-            if content_type.startswith("text/") or content_type == "application/javascript":
-                content_type += "; charset=utf-8"
+        client_etag = self.headers.get("If-None-Match", "").strip()
+        if client_etag and client_etag == entry["etag"]:
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", entry["etag"])
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+
+        accept_enc = self.headers.get("Accept-Encoding", "").lower()
+        use_gzip = entry["gzip"] is not None and "gzip" in accept_enc
+        body = entry["gzip"] if use_gzip else entry["raw"]
 
         self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Type", entry["content_type"])
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", entry["etag"])
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(body)
 
     def do_GET(self):
         clean_path = self.path.split("?", 1)[0]
@@ -822,6 +1186,13 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Forbidden"}, HTTPStatus.FORBIDDEN)
                 return
             self._serve_file(target)
+            return
+
+        if clean_path == "/api/ws":
+            if "websocket" in self.headers.get("Upgrade", "").lower():
+                self._handle_websocket()
+                return
+            self._send_json({"error": "Upgrade to websocket required"}, HTTPStatus.UPGRADE_REQUIRED)
             return
 
         if clean_path == "/api/status":
@@ -850,6 +1221,66 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return None
 
+    def _dispatch_control_action(self, action_name, payload):
+        """Thực thi chung cho cả REST POST và WebSocket 2 chiều."""
+        if action_name == "reset":
+            snapshot = state_store.reset_counts()
+            return {"ok": True, "state": snapshot}, HTTPStatus.OK
+
+        if action_name == "speed":
+            req_level = payload.get("level")
+            if not req_level and "speed" in payload:
+                try:
+                    req_level = level_from_pwm(float(payload["speed"]))
+                except (ValueError, TypeError):
+                    req_level = None
+
+            result = state_store.request_conveyor_speed_level(req_level or "")
+            if result is None:
+                return (
+                    {"ok": False, "error": "Mức tốc độ không hợp lệ (chọn slow, medium hoặc fast)"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+            return result, HTTPStatus.OK
+
+        if action_name == "conveyor":
+            sub_action = str(payload.get("action") or "").strip().lower()
+            if "running" in payload and isinstance(payload["running"], bool):
+                target_running = payload["running"]
+            elif sub_action in ("start", "run"):
+                target_running = True
+            elif sub_action == "stop":
+                target_running = False
+            elif sub_action == "toggle":
+                cur = state_store.get_snapshot()["conveyor"]["running"]
+                target_running = not bool(cur)
+            else:
+                return (
+                    {"ok": False, "error": "Thiếu tham số running (true/false) hoặc action (start/stop)"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+            return state_store.request_conveyor_running(target_running), HTTPStatus.OK
+
+        if action_name == "detection":
+            sub_action = str(payload.get("action") or "").strip().lower()
+            if "enabled" in payload and isinstance(payload["enabled"], bool):
+                target_enabled = payload["enabled"]
+            elif sub_action in ("start", "resume", "enable"):
+                target_enabled = True
+            elif sub_action in ("stop", "pause", "disable"):
+                target_enabled = False
+            elif sub_action == "toggle":
+                cur = state_store.get_snapshot()["detection_enabled"]
+                target_enabled = not bool(cur)
+            else:
+                return (
+                    {"ok": False, "error": "Thiếu tham số enabled (true/false) hoặc action (start/stop)"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+            return state_store.request_detection_enabled(target_enabled), HTTPStatus.OK
+
+        return {"ok": False, "error": "Unknown control action"}, HTTPStatus.BAD_REQUEST
+
     def do_POST(self):
         clean_path = self.path.split("?", 1)[0]
         content_length = int(self.headers.get("Content-Length", "0"))
@@ -876,10 +1307,8 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if clean_path == "/api/logout":
-            token = self._extract_bearer_token()
-            if not token:
-                payload = self._parse_json_body(raw_body) or {}
-                token = str(payload.get("token") or "")
+            payload = self._parse_json_body(raw_body) or {}
+            token = self._extract_bearer_token(payload)
             auth_manager.revoke_token(token)
             self._send_json({"ok": True})
             return
@@ -902,6 +1331,8 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                 state_store.record_cylinder_push(evt_data)
             elif evt_type == "telemetry":
                 state_store.record_telemetry(evt_data)
+            elif evt_type == "detection":
+                state_store.record_detection(evt_data)
             elif evt_type == "esp32_connected":
                 state_store.set_esp32_connected(
                     bool(evt_data.get("connected", False)),
@@ -916,113 +1347,213 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         # 3. Các chức năng điều khiển (BẮT BUỘC ĐĂNG NHẬP)
-        if clean_path in ("/api/reset", "/api/speed", "/api/conveyor", "/api/detection"):
-            user = self._require_auth()
-            if user is None:
-                return
-
-            if clean_path == "/api/reset":
-                snapshot = state_store.reset_counts()
-                self._send_json({"ok": True, "state": snapshot})
-                return
-
+        route_to_action = {
+            "/api/reset": "reset",
+            "/api/speed": "speed",
+            "/api/conveyor": "conveyor",
+            "/api/detection": "detection",
+        }
+        if clean_path in route_to_action:
             payload = self._parse_json_body(raw_body)
             if payload is None:
                 self._send_json({"error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
                 return
 
-            if clean_path == "/api/speed":
-                req_level = payload.get("level")
-                if not req_level and "speed" in payload:
-                    try:
-                        req_level = level_from_pwm(float(payload["speed"]))
-                    except (ValueError, TypeError):
-                        req_level = None
-
-                result = state_store.request_conveyor_speed_level(req_level or "")
-                if result is None:
-                    self._send_json(
-                        {"error": "Mức tốc độ không hợp lệ (chọn slow, medium hoặc fast)"},
-                        HTTPStatus.BAD_REQUEST,
-                    )
-                    return
-
-                self._send_json(result)
+            user = self._require_auth(payload)
+            if user is None:
                 return
 
-            if clean_path == "/api/conveyor":
-                action = str(payload.get("action") or "").strip().lower()
-                if "running" in payload and isinstance(payload["running"], bool):
-                    target_running = payload["running"]
-                elif action in ("start", "run"):
-                    target_running = True
-                elif action == "stop":
-                    target_running = False
-                elif action == "toggle":
-                    cur = state_store.get_snapshot()["conveyor"]["running"]
-                    target_running = not bool(cur)
-                else:
-                    self._send_json(
-                        {"error": "Thiếu tham số running (true/false) hoặc action (start/stop)"},
-                        HTTPStatus.BAD_REQUEST,
-                    )
-                    return
-
-                result = state_store.request_conveyor_running(target_running)
-                self._send_json(result)
-                return
-
-            if clean_path == "/api/detection":
-                action = str(payload.get("action") or "").strip().lower()
-                if "enabled" in payload and isinstance(payload["enabled"], bool):
-                    target_enabled = payload["enabled"]
-                elif action in ("start", "resume", "enable"):
-                    target_enabled = True
-                elif action in ("stop", "pause", "disable"):
-                    target_enabled = False
-                elif action == "toggle":
-                    cur = state_store.get_snapshot()["detection_enabled"]
-                    target_enabled = not bool(cur)
-                else:
-                    self._send_json(
-                        {"error": "Thiếu tham số enabled (true/false) hoặc action (start/stop)"},
-                        HTTPStatus.BAD_REQUEST,
-                    )
-                    return
-
-                result = state_store.request_detection_enabled(target_enabled)
-                self._send_json(result)
-                return
+            result, status_code = self._dispatch_control_action(route_to_action[clean_path], payload)
+            self._send_json(result, status_code)
+            return
 
         self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
+    # --------------------------------------------------
+    # FULL-DUPLEX WEBSOCKET (/api/ws) - ZERO TUNNEL BUFFERING
+    # --------------------------------------------------
+
+    def _handle_websocket(self):
+        ws_key = self.headers.get("Sec-WebSocket-Key", "").strip()
+        if not ws_key:
+            self._send_json({"error": "Missing Sec-WebSocket-Key"}, HTTPStatus.BAD_REQUEST)
+            return
+
+        accept_key = base64.b64encode(
+            hashlib.sha1((ws_key + WS_GUID).encode("ascii")).digest()
+        ).decode("ascii")
+
+        self.close_connection = True
+        self.send_response(HTTPStatus.SWITCHING_PROTOCOLS)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept_key)
+        self.end_headers()
+        self.wfile.flush()
+
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.connection.settimeout(None)
+        except OSError:
+            pass
+
+        write_lock = threading.Lock()
+        closed_event = threading.Event()
+        subscriber_queue = state_store.subscribe()
+
+        def ws_send_raw(frame_bytes):
+            if closed_event.is_set():
+                return False
+            try:
+                with write_lock:
+                    self.wfile.write(frame_bytes)
+                    self.wfile.flush()
+                return True
+            except OSError:
+                closed_event.set()
+                return False
+
+        def ws_send_text(text_str):
+            return ws_send_raw(_ws_encode_frame(text_str.encode("utf-8"), opcode=0x1))
+
+        def ws_send_json(obj):
+            return ws_send_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+
+        def reader_loop():
+            try:
+                while not closed_event.is_set():
+                    opcode, payload_bytes = _ws_read_message(self.rfile)
+                    if opcode is None or opcode == 0x8:
+                        break
+                    if opcode == 0x9:
+                        ws_send_raw(_ws_encode_frame(payload_bytes, opcode=0xA))
+                        continue
+                    if opcode != 0x1:
+                        continue
+
+                    try:
+                        msg = json.loads(payload_bytes.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        continue
+                    if not isinstance(msg, dict):
+                        continue
+
+                    msg_type = msg.get("type")
+                    if msg_type == "ping":
+                        ws_send_json({
+                            "type": "pong",
+                            "client_ts": msg.get("client_ts"),
+                            "server_ts": round(time.time() * 1000),
+                        })
+                    elif msg_type == "cmd":
+                        req_id = msg.get("req_id")
+                        cmd_action = str(msg.get("action") or "").strip().lower()
+                        cmd_payload = msg.get("payload") if isinstance(msg.get("payload"), dict) else msg
+                        tok = str(msg.get("token") or cmd_payload.get("token") or "").strip()
+                        user = auth_manager.verify_token(tok)
+                        if user is None:
+                            ws_send_json({
+                                "type": "cmd_ack",
+                                "req_id": req_id,
+                                "ok": False,
+                                "status": 401,
+                                "error": "Chỉ người dùng đã đăng nhập mới được phép sử dụng các chức năng điều khiển.",
+                            })
+                            continue
+
+                        result, status_code = self._dispatch_control_action(cmd_action, cmd_payload)
+                        ws_send_json({
+                            "type": "cmd_ack",
+                            "req_id": req_id,
+                            "status": int(status_code),
+                            **result,
+                        })
+            except OSError:
+                pass
+            finally:
+                closed_event.set()
+                try:
+                    subscriber_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+
+        reader_thread = threading.Thread(target=reader_loop, daemon=True)
+        reader_thread.start()
+
+        try:
+            init_snap = json.dumps(
+                state_store.get_snapshot(),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            ws_send_text(f'{{"type":"state","state":{init_snap}}}')
+
+            while not closed_event.is_set():
+                try:
+                    snap_json = subscriber_queue.get(timeout=15.0)
+                    if snap_json is None or closed_event.is_set():
+                        break
+                    if not ws_send_text(f'{{"type":"state","state":{snap_json}}}'):
+                        break
+                except queue.Empty:
+                    if not ws_send_raw(_ws_encode_frame(b"ka", opcode=0x9)):
+                        break
+        finally:
+            closed_event.set()
+            state_store.unsubscribe(subscriber_queue)
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    # --------------------------------------------------
+    # HTTP/1.1 CHUNKED SSE (/api/events) - ANTI-PROXY-BUFFERING
+    # --------------------------------------------------
+
+    def _write_sse_chunk(self, raw_bytes):
+        if not raw_bytes:
+            return
+        chunk = f"{len(raw_bytes):x}\r\n".encode("ascii") + raw_bytes + b"\r\n"
+        self.wfile.write(chunk)
+        self.wfile.flush()
+
     def _handle_sse(self):
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Cache-Control", "no-cache, no-store, no-transform")
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Encoding", "identity")
+        self._send_cors_headers()
         self.end_headers()
+        self.wfile.flush()
 
         subscriber_queue = state_store.subscribe()
         try:
-            initial_json = json.dumps(state_store.get_snapshot(), ensure_ascii=False)
-            self.wfile.write(f"data: {initial_json}\n\n".encode("utf-8"))
-            self.wfile.flush()
+            # Gửi preamble 2KB phá vỡ bộ đệm ban đầu của các Reverse Proxy / Tunnel (localhost.run, cloudflared)
+            self._write_sse_chunk(SSE_PREAMBLE)
+
+            initial_json = json.dumps(
+                state_store.get_snapshot(),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            self._write_sse_chunk(f"data: {initial_json}\n\n".encode("utf-8"))
 
             while True:
                 try:
-                    msg = subscriber_queue.get(timeout=2.5)
-                    self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
-                    self.wfile.flush()
+                    msg = subscriber_queue.get(timeout=12.0)
+                    if msg is None:
+                        continue
+                    self._write_sse_chunk(f"data: {msg}\n\n".encode("utf-8"))
                 except queue.Empty:
-                    heartbeat_json = json.dumps(
-                        state_store.get_snapshot(),
-                        ensure_ascii=False,
-                    )
-                    self.wfile.write(f"data: {heartbeat_json}\n\n".encode("utf-8"))
-                    self.wfile.flush()
+                    self._write_sse_chunk(b": ping\n\n")
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
         finally:
@@ -1033,9 +1564,17 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
 
+    def get_request(self):
+        conn, addr = super().get_request()
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        return conn, addr
+
 
 def _post_internal_event(base_url, event_type, data, callbacks):
-    body = json.dumps({"type": event_type, "data": data}).encode("utf-8")
+    body = json.dumps({"type": event_type, "data": data}, separators=(",", ":")).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url}/api/internal/event",
         data=body,
@@ -1043,7 +1582,7 @@ def _post_internal_event(base_url, event_type, data, callbacks):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=0.5) as resp:
+        with urllib.request.urlopen(req, timeout=0.4) as resp:
             reply = json.loads(resp.read().decode("utf-8"))
 
             pending_lvl = reply.get("pending_speed_level")
@@ -1106,6 +1645,13 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
                 daemon=True,
             ).start()
 
+        def on_detection_bridge(det):
+            threading.Thread(
+                target=_post_internal_event,
+                args=(bridge_url, "detection", det, callbacks),
+                daemon=True,
+            ).start()
+
         def set_connected_bridge(connected, virtual=False):
             threading.Thread(
                 target=_post_internal_event,
@@ -1134,6 +1680,7 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
             "server": None,
             "on_cylinder_push": on_push_bridge,
             "on_telemetry": on_telemetry_bridge,
+            "on_detection": on_detection_bridge,
             "set_esp32_connected": set_connected_bridge,
             "set_speed_handler": set_speed_bridge,
             "set_conveyor_handler": set_conveyor_bridge,
@@ -1155,6 +1702,7 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
         "server": httpd,
         "on_cylinder_push": state_store.record_cylinder_push,
         "on_telemetry": state_store.record_telemetry,
+        "on_detection": state_store.record_detection,
         "set_esp32_connected": state_store.set_esp32_connected,
         "set_speed_handler": state_store.set_speed_handler,
         "set_conveyor_handler": state_store.set_conveyor_handler,
@@ -1165,7 +1713,7 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
 
 
 def _run_demo_simulation(stop_event):
-    """Chế độ mô phỏng đầy đủ để test Web độc lập (hỗ trợ tốc độ, dừng băng tải & dừng nhận diện)."""
+    """Chế độ mô phỏng đầy đủ (Camera AI quét -> xác nhận -> xilanh đẩy vào khay)."""
     shapes = [
         (0, "Cuboid", 1),
         (1, "Cube", 2),
@@ -1179,6 +1727,8 @@ def _run_demo_simulation(stop_event):
         "detection_enabled": True,
     }
     demo_lock = threading.Lock()
+    demo_wake = threading.Event()
+    active_item = None
 
     def handle_demo_speed(lvl):
         lvl_clean = str(lvl).strip().lower()
@@ -1187,16 +1737,19 @@ def _run_demo_simulation(stop_event):
         with demo_lock:
             demo_state["level"] = lvl_clean
             demo_state["configured_pwm"] = SPEED_PRESETS[lvl_clean]
+        demo_wake.set()
         return True
 
     def handle_demo_conveyor(running):
         with demo_lock:
             demo_state["running"] = bool(running)
+        demo_wake.set()
         return True
 
     def handle_demo_detection(enabled):
         with demo_lock:
             demo_state["detection_enabled"] = bool(enabled)
+        demo_wake.set()
         return True
 
     state_store.set_speed_handler(handle_demo_speed)
@@ -1214,12 +1767,12 @@ def _run_demo_simulation(stop_event):
             cur = demo_state["current_pwm"]
             lvl = demo_state["level"]
 
-            if abs(effective_target - cur) <= 2.5:
+            if abs(effective_target - cur) <= 4.0:
                 cur = effective_target
             elif cur < effective_target:
-                cur += 2.5
+                cur += 4.0
             else:
-                cur -= 2.5
+                cur -= 4.0
             demo_state["current_pwm"] = round(cur, 1)
 
         state_store.record_telemetry({
@@ -1234,32 +1787,70 @@ def _run_demo_simulation(stop_event):
             "timestamp": time.time(),
         })
 
-        # Cứ ~3.5 giây mô phỏng 1 vật thể được đẩy vào khay (chỉ khi băng tải chạy VÀ đang bật nhận diện)
-        if running and det_enabled and tick > 0 and tick % 14 == 0:
-            cid, shape_name, cyl_num = random.choice(shapes)
-            cyl_dict = {
-                "xilanh1": cyl_num == 1,
-                "xilanh2": cyl_num == 2,
-                "xilanh3": cyl_num == 3,
-            }
-            raw_line = (
-                f"xilanh1:{'y' if cyl_dict['xilanh1'] else 'n'}, "
-                f"xilanh2:{'y' if cyl_dict['xilanh2'] else 'n'}, "
-                f"xilanh3:{'y' if cyl_dict['xilanh3'] else 'n'}, "
-                f"class_id:{cid}"
-            )
-            state_store.record_cylinder_push({
-                "cylinders": cyl_dict,
-                "pushed_cylinders": [cyl_num],
-                "shape": shape_name,
-                "manual": False,
-                "virtual": True,
-                "raw": raw_line,
-                "timestamp": time.time(),
-            })
+        # Chu kỳ mô phỏng 16 nhịp (~4.0s): quét AI -> xác nhận -> đẩy vào khay
+        cycle = tick % 16
+        if running and det_enabled and tick >= 4:
+            if cycle == 4:
+                active_item = random.choice(shapes)
+                cid, shape_name, cyl_num = active_item
+                state_store.record_detection({
+                    "stage": "scanning",
+                    "class_id": cid,
+                    "shape": shape_name,
+                    "target_cylinder": cyl_num,
+                    "confidence": round(random.uniform(0.84, 0.93), 2),
+                    "fps": round(random.uniform(22.0, 27.5), 1),
+                    "inference_ms": round(random.uniform(24.0, 32.0), 1),
+                    "timestamp": time.time(),
+                })
+            elif cycle == 6 and active_item is not None:
+                cid, shape_name, cyl_num = active_item
+                state_store.record_detection({
+                    "stage": "confirmed",
+                    "class_id": cid,
+                    "shape": shape_name,
+                    "target_cylinder": cyl_num,
+                    "confidence": round(random.uniform(0.93, 0.99), 2),
+                    "fps": round(random.uniform(23.0, 28.0), 1),
+                    "inference_ms": round(random.uniform(23.0, 30.0), 1),
+                    "timestamp": time.time(),
+                })
+            elif cycle == 9 and active_item is not None:
+                state_store.record_detection({
+                    "stage": "idle",
+                    "fps": round(random.uniform(23.0, 28.0), 1),
+                    "inference_ms": round(random.uniform(23.0, 30.0), 1),
+                    "timestamp": time.time(),
+                })
+            elif cycle == 12 and active_item is not None:
+                cid, shape_name, cyl_num = active_item
+                cyl_dict = {
+                    "xilanh1": cyl_num == 1,
+                    "xilanh2": cyl_num == 2,
+                    "xilanh3": cyl_num == 3,
+                }
+                raw_line = (
+                    f"xilanh1:{'y' if cyl_dict['xilanh1'] else 'n'}, "
+                    f"xilanh2:{'y' if cyl_dict['xilanh2'] else 'n'}, "
+                    f"xilanh3:{'y' if cyl_dict['xilanh3'] else 'n'}, "
+                    f"class_id:{cid}"
+                )
+                state_store.record_cylinder_push({
+                    "cylinders": cyl_dict,
+                    "pushed_cylinders": [cyl_num],
+                    "shape": shape_name,
+                    "manual": False,
+                    "virtual": True,
+                    "raw": raw_line,
+                    "timestamp": time.time(),
+                })
+                active_item = None
+        else:
+            active_item = None
 
         tick += 1
-        stop_event.wait(0.25)
+        demo_wake.wait(timeout=0.25)
+        demo_wake.clear()
 
 
 def main():
@@ -1314,6 +1905,7 @@ def main():
         esp32_comm = PiESP32Comm(
             on_cylinder_push=state_store.record_cylinder_push,
             on_telemetry=state_store.record_telemetry,
+            on_detection=state_store.record_detection,
         )
         state_store.set_speed_handler(esp32_comm.send_speed)
         state_store.set_conveyor_handler(esp32_comm.send_running_state)
@@ -1321,7 +1913,7 @@ def main():
         state_store.set_reset_handler(esp32_comm.reset_pushed_counts)
         state_store.set_esp32_connected(True, virtual=esp32_comm.virtual_mode)
     elif args.demo:
-        print("[DEMO] Đang chạy chế độ mô phỏng băng tải & xilanh tự động...")
+        print("[DEMO] Đang chạy chế độ mô phỏng băng tải, Camera AI & xilanh tự động...")
         sim_thread = threading.Thread(
             target=_run_demo_simulation,
             args=(stop_event,),
@@ -1335,9 +1927,10 @@ def main():
     )
     local_ip = get_local_ip()
     print("=" * 64)
-    print(" HỆ THỐNG GIÁM SÁT PHÂN LOẠI VẬT THỂ 3D - WEB SERVER")
+    print(" HỆ THỐNG GIÁM SÁT PHÂN LOẠI VẬT THỂ 3D - WEB SERVER (REALTIME)")
     print(f" Truy cập trên Pi   : http://localhost:{args.port}")
     print(f" Truy cập từ xa     : http://{local_ip}:{args.port}")
+    print(f" Giao thức tốc độ   : WebSocket (/api/ws) + Chunked SSE (/api/events)")
     print(f" Phân quyền         : {auth_manager.describe_status()}")
     print(" Nhấn Ctrl+C để dừng server.")
     print("=" * 64)

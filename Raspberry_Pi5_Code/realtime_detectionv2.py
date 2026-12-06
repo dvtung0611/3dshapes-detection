@@ -1,4 +1,3 @@
-
 import os
 import cv2
 import time
@@ -31,6 +30,12 @@ SHOW_CONFIDENCE = True
 SHOW_GUI = os.name == "nt" or bool(
     os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
 )
+
+# Hạn chế số luồng OpenCV để nhường tài nguyên CPU/GIL cho NCNN & Web Server thời gian thực
+try:
+    cv2.setNumThreads(2)
+except Exception:
+    pass
 
 
 # ==========================================
@@ -71,7 +76,7 @@ picam2.set_controls({
     "AfMode": controls.AfModeEnum.Continuous
 })
 
-time.sleep(2)
+time.sleep(1.2)
 
 print("Camera started!")
 
@@ -85,6 +90,7 @@ web_ctx = start_background_web_server(port=WEB_PORT)
 esp32 = PiESP32Comm(
     on_cylinder_push=web_ctx["on_cylinder_push"],
     on_telemetry=web_ctx["on_telemetry"],
+    on_detection=web_ctx.get("on_detection"),
 )
 web_ctx["set_speed_handler"](esp32.send_speed)
 web_ctx["set_conveyor_handler"](esp32.send_running_state)
@@ -96,18 +102,19 @@ print("ESP32 communication & Web Dashboard ready!")
 
 
 # ==========================================
-# 4. CAMERA CAPTURE THREAD
+# 4. CAMERA CAPTURE THREAD (EVENT-DRIVEN)
 # ==========================================
 
 latest_frame = None
+latest_frame_seq = 0
 
-frame_lock = threading.Lock()
+frame_cond = threading.Condition()
 stop_event = threading.Event()
 
 
 def camera_capture():
 
-    global latest_frame
+    global latest_frame, latest_frame_seq
 
     while not stop_event.is_set():
 
@@ -115,8 +122,10 @@ def camera_capture():
 
             frame = picam2.capture_array()
 
-            with frame_lock:
+            with frame_cond:
                 latest_frame = frame
+                latest_frame_seq += 1
+                frame_cond.notify_all()
 
         except Exception as e:
 
@@ -136,15 +145,9 @@ capture_thread.start()
 # 5. WAIT FOR CAMERA
 # ==========================================
 
-while True:
-
-    with frame_lock:
-        ready = latest_frame is not None
-
-    if ready:
-        break
-
-    time.sleep(0.01)
+with frame_cond:
+    frame_cond.wait_for(lambda: latest_frame is not None or stop_event.is_set(), timeout=5.0)
+    warmup_frame = latest_frame.copy() if latest_frame is not None else None
 
 
 # ==========================================
@@ -153,16 +156,14 @@ while True:
 
 print("Warming up model...")
 
-with frame_lock:
-    warmup_frame = latest_frame.copy()
-
-model.predict(
-    source=warmup_frame,
-    conf=CONF_THRESHOLD,
-    device="cpu",
-    verbose=False,
-    max_det=MAX_DETECTIONS
-)
+if warmup_frame is not None:
+    model.predict(
+        source=warmup_frame,
+        conf=CONF_THRESHOLD,
+        device="cpu",
+        verbose=False,
+        max_det=MAX_DETECTIONS
+    )
 
 print("Warm-up completed!")
 if SHOW_GUI:
@@ -180,22 +181,24 @@ fps_start = time.perf_counter()
 
 display_fps = 0.0
 inference_ms = 0.0
+processed_seq = 0
 
 
 try:
 
-    while True:
+    while not stop_event.is_set():
 
         # ----------------------------------
-        # Get latest camera frame
+        # Wait for a genuinely NEW camera frame (prevents 100% CPU duplicate spin & frees GIL for Web)
         # ----------------------------------
 
-        with frame_lock:
-
-            if latest_frame is None:
+        with frame_cond:
+            if latest_frame_seq == processed_seq:
+                frame_cond.wait(timeout=0.04)
+            if latest_frame is None or latest_frame_seq == processed_seq:
                 continue
-
             frame = latest_frame
+            processed_seq = latest_frame_seq
 
 
         # ----------------------------------
@@ -231,7 +234,7 @@ try:
 
             else:
 
-                time.sleep(0.05)
+                time.sleep(0.04)
 
             fps_counter = 0
             fps_start = time.perf_counter()
@@ -258,35 +261,6 @@ try:
 
 
         # ----------------------------------
-        # DETECTION -> ESP32
-        # ----------------------------------
-
-        class_id = None
-
-        if (
-            results[0].boxes is not None
-            and len(results[0].boxes) > 0
-        ):
-
-            boxes = results[0].boxes
-
-            # Select detection with highest confidence
-            best_idx = boxes.conf.argmax().item()
-
-            confidence = boxes.conf[best_idx].item()
-
-            if confidence >= CONF_THRESHOLD:
-
-                class_id = int(
-                    boxes.cls[best_idx].item()
-                )
-
-        # Update communication state machine
-        # Sends one message after 0.5s confirmation
-        esp32.update_detection(class_id)
-
-
-        # ----------------------------------
         # FPS calculation
         # ----------------------------------
 
@@ -300,6 +274,44 @@ try:
 
             fps_counter = 0
             fps_start = time.perf_counter()
+
+
+        # ----------------------------------
+        # DETECTION -> ESP32 & WEB DASHBOARD
+        # ----------------------------------
+
+        class_id = None
+        confidence = None
+
+        if (
+            results[0].boxes is not None
+            and len(results[0].boxes) > 0
+        ):
+
+            boxes = results[0].boxes
+
+            # Select detection with highest confidence
+            best_idx = boxes.conf.argmax().item()
+
+            best_conf = float(boxes.conf[best_idx].item())
+
+            if best_conf >= CONF_THRESHOLD:
+
+                class_id = int(
+                    boxes.cls[best_idx].item()
+                )
+                confidence = best_conf
+
+        # Update communication state machine & push instant AI vision status to Web
+        esp32.update_detection(
+            class_id,
+            confidence=confidence,
+            fps=display_fps if display_fps > 0 else None,
+            inference_ms=inference_ms,
+        )
+
+        # Tiny cooperative yield so WebSocket / HTTP threads never wait on GIL
+        time.sleep(0.001)
 
 
         # ----------------------------------
@@ -361,6 +373,8 @@ finally:
     print("Stopping program...")
 
     stop_event.set()
+    with frame_cond:
+        frame_cond.notify_all()
 
     capture_thread.join(timeout=2)
 

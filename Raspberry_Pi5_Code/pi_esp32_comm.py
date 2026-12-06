@@ -18,8 +18,8 @@ except ImportError:
 
 BAUDRATE = 115200
 
-CONFIRM_TIME = 0.5       # Object must be stable for 0.5 s
-LOST_TIMEOUT = 0.25      # Object absent for 0.25 s => new object allowed
+CONFIRM_TIME = 0.35      # Object stable for 0.35 s -> faster confirmation while filtering noise
+LOST_TIMEOUT = 0.20      # Object absent for 0.20 s => new object allowed
 
 CLASS_NAMES = {
     0: "Cuboid",
@@ -53,7 +53,7 @@ SPEED_PRESETS = {
 MAX_SPEED_AT_100_PWM_MS = 0.20
 
 # Thời gian trễ mô phỏng vật đi từ camera tới xilanh khi test không có ESP32 (giây)
-VIRTUAL_PUSH_DELAY_SEC = 0.6
+VIRTUAL_PUSH_DELAY_SEC = 0.55
 
 
 def pwm_to_ms(pwm_percent):
@@ -159,10 +159,12 @@ class PiESP32Comm:
         port=None,
         on_cylinder_push=None,
         on_telemetry=None,
+        on_detection=None,
         allow_virtual=True,
     ):
         self.on_cylinder_push = on_cylinder_push
         self.on_telemetry = on_telemetry
+        self.on_detection = on_detection
 
         if port is None:
             port = find_esp32_port()
@@ -184,11 +186,15 @@ class PiESP32Comm:
                 self.ser = serial.Serial(
                     port=self.port,
                     baudrate=BAUDRATE,
-                    timeout=0.1,
-                    write_timeout=1.0,
+                    timeout=0.02,
+                    write_timeout=0.3,
                 )
-                # Avoid interfering with ESP32 USB CDC initialization
-                time.sleep(1.0)
+                # Short settle time for ESP32 USB CDC without blocking startup too long
+                time.sleep(0.5)
+                try:
+                    self.ser.reset_input_buffer()
+                except Exception:
+                    pass
             except Exception as err:
                 if not allow_virtual:
                     raise
@@ -198,6 +204,7 @@ class PiESP32Comm:
 
         self.tx_lock = threading.Lock()
         self.state_lock = threading.RLock()
+        self.virtual_wake_event = threading.Event()
 
         # Detection state
         self.detection_enabled = True
@@ -206,6 +213,8 @@ class PiESP32Comm:
         self.object_confirmed = False
         self.sent_class = None
         self.lost_start = None
+        self._last_metrics_push = 0.0
+        self._last_vision_stage = "idle"
 
         # Pushed object counters & conveyor telemetry state
         self.pushed_counts = {
@@ -245,27 +254,61 @@ class PiESP32Comm:
         self.rx_thread.start()
 
     # --------------------------------------------------
+    # DETECTION EVENT CALLBACK HELPER
+    # --------------------------------------------------
+
+    def _emit_detection(
+        self,
+        stage,
+        class_id=None,
+        confidence=None,
+        fps=None,
+        inference_ms=None,
+    ):
+        self._last_vision_stage = stage
+        if self.on_detection is None:
+            return
+        shape_name = CLASS_NAMES.get(class_id) if class_id in CLASS_NAMES else None
+        target_cyl = (class_id + 1) if class_id in CLASS_NAMES else None
+        payload = {
+            "stage": stage,
+            "class_id": class_id,
+            "shape": shape_name,
+            "target_cylinder": target_cyl,
+            "confidence": round(float(confidence), 3) if confidence is not None else None,
+            "fps": round(float(fps), 1) if fps is not None else None,
+            "inference_ms": round(float(inference_ms), 1) if inference_ms is not None else None,
+            "timestamp": time.time(),
+        }
+        try:
+            self.on_detection(payload)
+        except Exception as callback_err:
+            print(f"[CALLBACK ERROR] on_detection: {callback_err}")
+
+    # --------------------------------------------------
     # VIRTUAL ESP32 LOOP (FOR HOME TESTING WITHOUT ESP32)
     # --------------------------------------------------
 
     def _virtual_telemetry_loop(self):
-        """Mô phỏng mượt tốc độ băng tải & gửi telemetry định kỳ khi không cắm ESP32."""
+        """Mô phỏng mượt tốc độ băng tải & gửi telemetry tức thì khi có thay đổi."""
         while self.running:
             with self.state_lock:
                 configured_target = int(self.target_speed)
                 effective_target = float(configured_target) if self.system_running else 0.0
                 current = self.conveyor_speed
 
-                if abs(effective_target - current) <= 2.5:
+                step = 5.0
+                if abs(effective_target - current) <= step:
                     current = effective_target
                 elif current < effective_target:
-                    current += 2.5
+                    current += step
                 else:
-                    current -= 2.5
+                    current -= step
 
                 self.conveyor_speed = round(current, 1)
                 running = self.system_running
                 mode = "automatic" if running else "stopped"
+                is_ramping = abs(effective_target - current) > 0.05
 
             self._handle_telemetry({
                 "speed": current,
@@ -273,7 +316,10 @@ class PiESP32Comm:
                 "mode": mode,
                 "running": running,
             })
-            time.sleep(0.25)
+
+            wait_sec = 0.10 if is_ramping else 0.40
+            self.virtual_wake_event.wait(timeout=wait_sec)
+            self.virtual_wake_event.clear()
 
     def _simulate_virtual_push(self, class_id):
         """Mô phỏng xilanh đẩy vật sau khi Camera xác nhận vật thể (chế độ không ESP32)."""
@@ -315,6 +361,18 @@ class PiESP32Comm:
         except Exception as error:
             print(f"[USB TX ERROR] {error}")
             return False
+
+    def _send_json_command_async(self, payload, log_msg=None):
+        """Gửi lệnh USB trên luồng riêng nếu cần phản hồi API tức thì không chờ I/O."""
+        if self.virtual_mode or self.ser is None:
+            return True
+
+        def _worker():
+            if self._send_json_command(payload) and log_msg:
+                print(log_msg)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True
 
     # --------------------------------------------------
     # SEND OBJECT CLASS & CONVEYOR COMMANDS
@@ -372,10 +430,12 @@ class PiESP32Comm:
 
         pwm_val = SPEED_PRESETS[lvl]
 
+        with self.state_lock:
+            self.speed_level = lvl
+            self.target_speed = pwm_val
+
         if self.virtual_mode:
-            with self.state_lock:
-                self.speed_level = lvl
-                self.target_speed = pwm_val
+            self.virtual_wake_event.set()
             print(
                 f"[VIRTUAL SPEED] Level={lvl.upper()} "
                 f"({pwm_val}% PWM ~ {pwm_to_ms(pwm_val):.2f} m/s)"
@@ -387,16 +447,11 @@ class PiESP32Comm:
             "level": lvl,
             "speed": pwm_val,
         }
-        if self._send_json_command(payload):
-            with self.state_lock:
-                self.speed_level = lvl
-                self.target_speed = pwm_val
-            print(
-                f"[TX] Set speed level = {lvl.upper()} "
-                f"({pwm_val}% PWM ~ {pwm_to_ms(pwm_val):.2f} m/s)"
-            )
-            return True
-        return False
+        log_msg = (
+            f"[TX] Set speed level = {lvl.upper()} "
+            f"({pwm_val}% PWM ~ {pwm_to_ms(pwm_val):.2f} m/s)"
+        )
+        return self._send_json_command_async(payload, log_msg=log_msg)
 
     def send_speed(self, speed_or_level):
         """Hỗ trợ truyền tên mức ('slow'/'medium'/'fast') hoặc số % PWM (50/65/80)."""
@@ -410,14 +465,27 @@ class PiESP32Comm:
         return self.send_speed_level(lvl)
 
     def send_running_state(self, running):
-        """Gửi lệnh chạy/dừng băng tải từ xa xuống ESP32 (hoặc chế độ giả lập)."""
+        """Gửi lệnh chạy/dừng băng tải từ xa xuống ESP32 (hoặc chế độ giả lập) không gây trễ HTTP."""
         run_bool = bool(running)
+        emit_idle = False
+
+        with self.state_lock:
+            self.system_running = run_bool
+            self.system_mode = "automatic" if run_bool else "stopped"
+            if not run_bool:
+                if (
+                    self.candidate_class is not None
+                    or self.object_confirmed
+                    or self._last_vision_stage not in ("idle", "paused")
+                ):
+                    emit_idle = True
+                self._reset_detection_unlocked()
+
+        if emit_idle:
+            self._emit_detection("idle" if self.detection_enabled else "paused")
+
         if self.virtual_mode:
-            with self.state_lock:
-                self.system_running = run_bool
-                self.system_mode = "automatic" if run_bool else "stopped"
-                if not run_bool:
-                    self._reset_detection_unlocked()
+            self.virtual_wake_event.set()
             print(f"[VIRTUAL STATE] Conveyor running = {run_bool}")
             return True
 
@@ -425,15 +493,10 @@ class PiESP32Comm:
             "event": "set_state",
             "running": run_bool,
         }
-        if self._send_json_command(payload):
-            with self.state_lock:
-                self.system_running = run_bool
-                self.system_mode = "automatic" if run_bool else "stopped"
-                if not run_bool:
-                    self._reset_detection_unlocked()
-            print(f"[TX] Set conveyor running = {run_bool}")
-            return True
-        return False
+        return self._send_json_command_async(
+            payload,
+            log_msg=f"[TX] Set conveyor running = {run_bool}",
+        )
 
     def set_detection_enabled(self, enabled):
         """Bật / dừng nhận diện AI mà không ảnh hưởng tới trạng thái chạy của băng tải."""
@@ -443,6 +506,7 @@ class PiESP32Comm:
             self._reset_detection_unlocked()
         status_label = "ENABLED" if en_bool else "PAUSED (Conveyor unaffected)"
         print(f"[DETECT] Object recognition = {status_label}")
+        self._emit_detection("idle" if en_bool else "paused")
         return True
 
     def is_detection_enabled(self):
@@ -607,69 +671,95 @@ class PiESP32Comm:
     # Call once per inference frame
     # --------------------------------------------------
 
-    def update_detection(self, class_id):
+    def update_detection(self, class_id, confidence=None, fps=None, inference_ms=None):
+
+        emit_stage = None
+        emit_cid = None
+        should_confirm = False
+        elapsed = 0.0
+        now = time.monotonic()
 
         with self.state_lock:
-            if not self.detection_enabled or not self.system_running:
+            if not self.detection_enabled:
                 if (
                     self.candidate_class is not None
                     or self.object_confirmed
                     or self.lost_start is not None
                 ):
                     self._reset_detection_unlocked()
-                return
+                    emit_stage = "paused"
+            elif not self.system_running:
+                # Even when conveyor is stopped, if camera sees an object or clears,
+                # keep state machine clean without firing cylinders
+                if (
+                    self.candidate_class is not None
+                    or self.object_confirmed
+                    or self.lost_start is not None
+                ):
+                    self._reset_detection_unlocked()
+                    emit_stage = "idle"
+                elif (now - self._last_metrics_push) >= 2.0 and fps is not None:
+                    self._last_metrics_push = now
+                    emit_stage = "idle"
+            else:
+                if class_id is None:
+                    if self.object_confirmed:
+                        if self.lost_start is None:
+                            self.lost_start = now
+                        if now - self.lost_start >= LOST_TIMEOUT:
+                            self._reset_object()
+                            emit_stage = "idle"
+                    elif self.candidate_class is not None:
+                        self.candidate_class = None
+                        self.candidate_start = None
+                        emit_stage = "idle"
+                    elif (now - self._last_metrics_push) >= 2.0 and fps is not None:
+                        self._last_metrics_push = now
+                        emit_stage = "idle"
+                elif class_id in CLASS_NAMES:
+                    self.lost_start = None
+                    if not self.object_confirmed:
+                        if class_id != self.candidate_class:
+                            self.candidate_class = class_id
+                            self.candidate_start = now
+                            emit_stage = "scanning"
+                            emit_cid = class_id
+                            print(f"[DETECT] Candidate: {CLASS_NAMES[class_id]}")
+                        else:
+                            elapsed = now - self.candidate_start
+                            should_confirm = elapsed >= CONFIRM_TIME
 
-            now = time.monotonic()
-
-            if class_id is None:
-
-                if self.object_confirmed:
-
-                    if self.lost_start is None:
-                        self.lost_start = now
-
-                    if now - self.lost_start >= LOST_TIMEOUT:
-                        self._reset_object()
-
-                else:
-                    self.candidate_class = None
-                    self.candidate_start = None
-
-                return
-
-            if class_id not in CLASS_NAMES:
-                return
-
-            self.lost_start = None
-
-            if self.object_confirmed:
-                return
-
-            if class_id != self.candidate_class:
-
-                self.candidate_class = class_id
-                self.candidate_start = now
-
-                print(
-                    f"[DETECT] Candidate: "
-                    f"{CLASS_NAMES[class_id]}"
-                )
-
-                return
-
-            elapsed = now - self.candidate_start
-            should_confirm = elapsed >= CONFIRM_TIME
+        if emit_stage is not None:
+            self._emit_detection(
+                emit_stage,
+                class_id=emit_cid,
+                confidence=confidence,
+                fps=fps,
+                inference_ms=inference_ms,
+            )
+            return
 
         if should_confirm and self.send_object(class_id):
+            confirmed_now = False
             with self.state_lock:
-                if self.detection_enabled and self.system_running:
+                if self.detection_enabled and self.system_running and not self.object_confirmed:
                     self.object_confirmed = True
                     self.sent_class = class_id
+                    self._last_metrics_push = now
+                    confirmed_now = True
                     print(
                         f"[CONFIRMED] "
                         f"{CLASS_NAMES[class_id]} "
                         f"after {elapsed:.2f}s"
                     )
+            if confirmed_now:
+                self._emit_detection(
+                    "confirmed",
+                    class_id=class_id,
+                    confidence=confidence,
+                    fps=fps,
+                    inference_ms=inference_ms,
+                )
 
     # --------------------------------------------------
     # RESET AFTER OBJECT LEAVES CAMERA
@@ -694,6 +784,7 @@ class PiESP32Comm:
     def close(self):
 
         self.running = False
+        self.virtual_wake_event.set()
 
         if self.ser is not None and self.ser.is_open:
             self.ser.close()

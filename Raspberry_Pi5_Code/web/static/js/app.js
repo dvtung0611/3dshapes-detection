@@ -1,31 +1,78 @@
-// app.js - Frontend thời gian thực cho Hệ Thống Phân Loại Vật Thể 3D
-// Hỗ trợ đăng nhập phân quyền (Khách chỉ xem / Quản trị điều khiển),
-// dừng/chạy băng tải, dừng/bật nhận diện độc lập, chạy trực tiếp trên Pi 5 & GitHub Pages.
+// app.js - Giao diện Nhà Thông Minh & Thời Tiết thời gian thực cho Hệ Thống Phân Loại 3D
+// Tối ưu độ trễ cực thấp: WebSocket 2 chiều (/api/ws) + Optimistic UI (0ms) + Chunked SSE dự phòng
+// Giữ nguyên phân quyền bảo mật (Khách chỉ xem / Người vận hành điều khiển), hỗ trợ Pi 5 & GitHub Pages.
 
 (function () {
     "use strict";
 
     const GAUGE_ARC_LENGTH = 298.45;
-    const SHAPES = ["Cube", "Cuboid", "Cylinder"];
-    const LEVEL_LABELS = {
+    const SHAPES = ["Cuboid", "Cube", "Cylinder"];
+
+    const SHAPE_VI = {
+        Cuboid: "Hình hộp chữ nhật",
+        Cube: "Hình lập phương",
+        Cylinder: "Hình trụ tròn",
+    };
+
+    const LEVEL_VI = {
+        slow: "Êm ái",
+        medium: "Tiêu chuẩn",
+        fast: "Tăng tốc",
+    };
+
+    const LEVEL_EN = {
         slow: "Slow",
         medium: "Medium",
         fast: "Fast",
     };
+
     const DEMO_SPEED_PRESETS = {
         slow: 50,
         medium: 65,
         fast: 80,
     };
     const DEMO_MAX_SPEED_MS = 0.20;
+
     const STORAGE_API_KEY = "pi_dashboard_api_base";
     const STORAGE_TOKEN_KEY = "pi_dashboard_auth_token";
     const STORAGE_DEMO_USER_KEY = "pi_dashboard_demo_user";
+    const STORAGE_THEME_KEY = "pi_dashboard_theme";
+
     const SUPPORTS_CSS_PW_MASK =
         typeof window.CSS !== "undefined" &&
         typeof window.CSS.supports === "function" &&
         (window.CSS.supports("-webkit-text-security", "disc") ||
             window.CSS.supports("text-security", "disc"));
+
+    const VISION_ICONS = {
+        idle:
+            '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.2">' +
+            '<circle cx="24" cy="24" r="14" stroke-dasharray="4 4" />' +
+            '<circle cx="24" cy="24" r="4.5" fill="currentColor" fill-opacity="0.28" />' +
+            "</svg>",
+        paused:
+            '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.2">' +
+            '<path d="M8 24s6-10 16-10 16 10 16 10-6 10-16 10S8 24 8 24Z" stroke-opacity="0.45" />' +
+            '<line x1="10" y1="10" x2="38" y2="38" stroke-linecap="round" />' +
+            "</svg>",
+        Cuboid:
+            '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round">' +
+            '<polygon points="20,8 42,16 42,32 28,40 6,32 6,16" fill="currentColor" fill-opacity="0.18" />' +
+            '<polyline points="6,16 28,24 42,16" />' +
+            '<line x1="28" y1="24" x2="28" y2="40" />' +
+            "</svg>",
+        Cube:
+            '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round">' +
+            '<polygon points="24,6 40,15 40,33 24,42 8,33 8,15" fill="currentColor" fill-opacity="0.18" />' +
+            '<polyline points="8,15 24,24 40,15" />' +
+            '<line x1="24" y1="24" x2="24" y2="42" />' +
+            "</svg>",
+        Cylinder:
+            '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.3">' +
+            '<ellipse cx="24" cy="12" rx="14" ry="6" fill="currentColor" fill-opacity="0.22" />' +
+            '<path d="M10 12V34C10 37.3 16.3 40 24 40C31.7 40 38 37.3 38 34V12" fill="currentColor" fill-opacity="0.14" />' +
+            "</svg>",
+    };
 
     function normalizeBaseUrl(raw) {
         const trimmed = String(raw || "").trim();
@@ -76,14 +123,30 @@
         return runtimeCfg.apiBase ? runtimeCfg.apiBase + path : path;
     }
 
+    function wsUrl(path) {
+        if (runtimeCfg.apiBase) {
+            return runtimeCfg.apiBase.replace(/^http/i, "ws") + path;
+        }
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        return proto + "//" + window.location.host + path;
+    }
+
+    // ==================================================
+    // DOM ELEMENTS
+    // ==================================================
+
     const els = {
         toast: document.getElementById("toast"),
+
         webBadge: document.getElementById("web-conn-badge"),
         webText: document.getElementById("web-conn-text"),
+        latencyTag: document.getElementById("latency-tag"),
         espBadge: document.getElementById("esp32-conn-badge"),
         espText: document.getElementById("esp32-conn-text"),
-        detectBadge: document.getElementById("detect-conn-badge"),
-        detectText: document.getElementById("detect-conn-text"),
+
+        btnThemeToggle: document.getElementById("btn-theme-toggle"),
+        iconSun: document.getElementById("icon-sun"),
+        iconMoon: document.getElementById("icon-moon"),
 
         authRoleBadge: document.getElementById("auth-role-badge"),
         authRoleText: document.getElementById("auth-role-text"),
@@ -93,8 +156,61 @@
         btnBannerLogin: document.getElementById("btn-banner-login"),
 
         btnServerCfg: document.getElementById("btn-server-cfg"),
+        btnServerCfgLabel: document.getElementById("btn-server-cfg-label"),
         btnReset: document.getElementById("btn-reset"),
 
+        // Hero & Vision
+        heroCard: document.getElementById("hero-card"),
+        greetingText: document.getElementById("greeting-text"),
+        liveClock: document.getElementById("live-clock"),
+        heroHeadline: document.getElementById("hero-headline"),
+        heroSummary: document.getElementById("hero-summary"),
+        heroSpeedMetric: document.getElementById("hero-speed-metric"),
+        detectText: document.getElementById("detect-conn-text"),
+        aiPerfMetric: document.getElementById("ai-perf-metric"),
+        inTransitMetric: document.getElementById("in-transit-metric"),
+
+        visionCard: document.getElementById("vision-card"),
+        detectBadge: document.getElementById("detect-conn-badge"),
+        visionConfBadge: document.getElementById("vision-conf-badge"),
+        visionShapeIcon: document.getElementById("vision-shape-icon"),
+        visionStatusTitle: document.getElementById("vision-status-title"),
+        visionStatusSub: document.getElementById("vision-status-sub"),
+
+        // Smart Device Tiles
+        modeBadge: document.getElementById("mode-badge"),
+        tileConveyor: document.getElementById("tile-conveyor"),
+        btnConveyorToggle: document.getElementById("btn-conveyor-toggle"),
+        conveyorStatusText: document.getElementById("conveyor-status-text"),
+        btnConveyorStart: document.getElementById("btn-conveyor-start"),
+        btnConveyorStop: document.getElementById("btn-conveyor-stop"),
+
+        tileDetection: document.getElementById("tile-detection"),
+        btnDetectionToggle: document.getElementById("btn-detection-toggle"),
+        detectionStatusText: document.getElementById("detection-status-text"),
+        btnDetectionStart: document.getElementById("btn-detection-start"),
+        btnDetectionStop: document.getElementById("btn-detection-stop"),
+
+        // Breeze Speedometer
+        gaugeArc: document.getElementById("gauge-arc"),
+        gaugeMaxLabel: document.getElementById("gauge-max-label"),
+        speedValue: document.getElementById("speed-value"),
+        speedPwmTag: document.getElementById("speed-pwm-tag"),
+        speedStateLabel: document.getElementById("speed-state-label"),
+        beltStripes: document.getElementById("belt-stripes"),
+
+        presetBtns: {
+            slow: document.getElementById("preset-slow"),
+            medium: document.getElementById("preset-medium"),
+            fast: document.getElementById("preset-fast"),
+        },
+        presetMsLabels: {
+            slow: document.getElementById("preset-slow-ms"),
+            medium: document.getElementById("preset-medium-ms"),
+            fast: document.getElementById("preset-fast-ms"),
+        },
+
+        // Harvest Trays
         countTotal: document.getElementById("count-total"),
         cards: {
             Cube: document.getElementById("card-Cube"),
@@ -121,33 +237,13 @@
             Cuboid: document.getElementById("tray-Cuboid"),
             Cylinder: document.getElementById("tray-Cylinder"),
         },
-
-        modeBadge: document.getElementById("mode-badge"),
-        gaugeArc: document.getElementById("gauge-arc"),
-        gaugeMaxLabel: document.getElementById("gauge-max-label"),
-        speedValue: document.getElementById("speed-value"),
-        speedPwmTag: document.getElementById("speed-pwm-tag"),
-        speedStateLabel: document.getElementById("speed-state-label"),
-        beltStripes: document.getElementById("belt-stripes"),
-
-        conveyorStatusText: document.getElementById("conveyor-status-text"),
-        btnConveyorStart: document.getElementById("btn-conveyor-start"),
-        btnConveyorStop: document.getElementById("btn-conveyor-stop"),
-        detectionStatusText: document.getElementById("detection-status-text"),
-        btnDetectionStart: document.getElementById("btn-detection-start"),
-        btnDetectionStop: document.getElementById("btn-detection-stop"),
-
-        presetBtns: {
-            slow: document.getElementById("preset-slow"),
-            medium: document.getElementById("preset-medium"),
-            fast: document.getElementById("preset-fast"),
-        },
-        presetMsLabels: {
-            slow: document.getElementById("preset-slow-ms"),
-            medium: document.getElementById("preset-medium-ms"),
-            fast: document.getElementById("preset-fast-ms"),
+        liveTags: {
+            Cube: document.getElementById("live-tag-Cube"),
+            Cuboid: document.getElementById("live-tag-Cuboid"),
+            Cylinder: document.getElementById("live-tag-Cylinder"),
         },
 
+        // Cylinders & Timeline
         lastRawMsg: document.getElementById("last-raw-msg"),
         eventLog: document.getElementById("event-log"),
         cylBoxes: [
@@ -175,8 +271,8 @@
             document.getElementById("cyl-count-3"),
         ],
 
+        // Login Modal
         loginModal: document.getElementById("login-modal"),
-        loginForm: document.getElementById("login-form"),
         loginUsername: document.getElementById("login-username"),
         loginPassword: document.getElementById("login-password"),
         btnTogglePw: document.getElementById("btn-toggle-pw"),
@@ -185,6 +281,19 @@
         btnLoginClose: document.getElementById("btn-login-close"),
         btnLoginCancel: document.getElementById("btn-login-cancel"),
         btnLoginSubmit: document.getElementById("btn-login-submit"),
+
+        // Server Pairing Modal
+        serverModal: document.getElementById("server-modal"),
+        serverUrlInput: document.getElementById("server-url-input"),
+        btnServerClose: document.getElementById("btn-server-close"),
+        btnServerDemo: document.getElementById("btn-server-demo"),
+        btnServerSave: document.getElementById("btn-server-save"),
+
+        // Reset Confirmation Modal
+        resetModal: document.getElementById("reset-modal"),
+        btnResetClose: document.getElementById("btn-reset-close"),
+        btnResetCancel: document.getElementById("btn-reset-cancel"),
+        btnResetConfirm: document.getElementById("btn-reset-confirm"),
     };
 
     const protectedControls = Array.prototype.slice.call(
@@ -194,20 +303,48 @@
         btn.dataset.origTitle = btn.getAttribute("title") || "";
     });
 
+    // ==================================================
+    // RUNTIME STATE & OPTIMISTIC LOCKS
+    // ==================================================
+
     const authState = {
         authenticated: false,
         username: null,
         token: "",
     };
 
+    let latestState = null;
     let previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
     let lastEventId = 0;
     let isFirstRender = true;
     let cylTimers = {};
+    let liveTagTimers = {};
     let toastTimer = null;
+    let lastVisionIconKey = "";
+
+    // Giữ trạng thái vừa bấm trên giao diện 900ms để không bị nhấp nháy bởi bản tin đang trên đường về
+    const optimisticLocks = {
+        runningUntil: 0,
+        runningVal: false,
+        detectionUntil: 0,
+        detectionVal: true,
+        levelUntil: 0,
+        levelVal: "medium",
+    };
+
+    // WebSocket / SSE / Polling transport state
+    let wsSocket = null;
+    let wsConnected = false;
+    let wsReqSeq = 0;
+    const wsPendingReqs = {};
+    let wsPingTimer = null;
+    let wsReconnectTimer = null;
+    let wsConnectFallbackTimer = null;
+    let wsBackoffMs = 1000;
+    let sseSource = null;
     let pollIntervalId = null;
 
-    // Trạng thái mô phỏng phía trình duyệt (dùng khi mở trực tiếp trên GitHub Pages)
+    // Trạng thái mô phỏng phía trình duyệt (dùng trên GitHub Pages khi chưa gắn link Pi)
     const demoSim = {
         counts: { Cube: 0, Cuboid: 0, Cylinder: 0 },
         cylCounts: { 1: 0, 2: 0, 3: 0 },
@@ -216,6 +353,16 @@
         level: "medium",
         running: true,
         detectionEnabled: true,
+        vision: {
+            stage: "idle",
+            shape: null,
+            target_cylinder: null,
+            confidence: null,
+            fps: 25.4,
+            inference_ms: 26.2,
+            in_transit_count: 0,
+        },
+        activeItem: null,
         eventSeq: 0,
         lastRaw: null,
         recentEvents: [],
@@ -233,7 +380,80 @@
         if (toastTimer) clearTimeout(toastTimer);
         toastTimer = setTimeout(() => {
             els.toast.className = "toast";
-        }, 3000);
+        }, 2800);
+    }
+
+    // ==================================================
+    // THEME (DAYLIGHT SKY / AURORA NIGHT) & CLOCK
+    // ==================================================
+
+    function applyTheme(theme) {
+        const clean = theme === "dark" ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", clean);
+        if (els.iconSun && els.iconMoon) {
+            els.iconSun.style.display = clean === "dark" ? "" : "none";
+            els.iconMoon.style.display = clean === "dark" ? "none" : "";
+        }
+        try {
+            localStorage.setItem(STORAGE_THEME_KEY, clean);
+        } catch (_e) {}
+    }
+
+    function initTheme() {
+        let saved = "";
+        try {
+            saved = localStorage.getItem(STORAGE_THEME_KEY) || "";
+        } catch (_e) {}
+        if (saved === "dark" || saved === "light") {
+            applyTheme(saved);
+        } else {
+            applyTheme("light");
+        }
+
+        if (els.btnThemeToggle) {
+            els.btnThemeToggle.addEventListener("click", function () {
+                const cur = document.documentElement.getAttribute("data-theme");
+                const next = cur === "dark" ? "light" : "dark";
+                applyTheme(next);
+                showToast(
+                    next === "dark"
+                        ? "🌙 Đã chuyển sang giao diện Đêm cực quang"
+                        : "☀️ Đã chuyển sang giao diện Bầu trời sáng",
+                    false
+                );
+            });
+        }
+    }
+
+    function updateClockAndGreeting() {
+        const now = new Date();
+        const hr = now.getHours();
+        let greet = "Xin chào buổi chiều";
+        if (hr >= 5 && hr < 11) {
+            greet = "Chào buổi sáng tốt lành ☀️";
+        } else if (hr >= 11 && hr < 13) {
+            greet = "Chào buổi trưa 🌤️";
+        } else if (hr >= 13 && hr < 18) {
+            greet = "Chào buổi chiều năng suất 👋";
+        } else if (hr >= 18 && hr < 22) {
+            greet = "Chào buổi tối ấm áp 🌙";
+        } else {
+            greet = "Chúc ca vận hành thuận lợi ✨";
+        }
+        if (els.greetingText) {
+            els.greetingText.textContent = authState.authenticated
+                ? `${greet}, ${authState.username}`
+                : greet;
+        }
+
+        if (els.liveClock) {
+            const days = ["CN", "Th 2", "Th 3", "Th 4", "Th 5", "Th 6", "Th 7"];
+            const hh = String(hr).padStart(2, "0");
+            const mm = String(now.getMinutes()).padStart(2, "0");
+            const dd = String(now.getDate()).padStart(2, "0");
+            const mo = String(now.getMonth() + 1).padStart(2, "0");
+            els.liveClock.textContent = `${hh}:${mm} • ${days[now.getDay()]}, ${dd}/${mo}`;
+        }
     }
 
     // ==================================================
@@ -253,12 +473,11 @@
 
         if (els.authRoleBadge && els.authRoleText) {
             if (isAuth) {
-                els.authRoleBadge.className = "badge badge-operator";
-                els.authRoleText.textContent =
-                    "Tài khoản: " + (authState.username || "Người vận hành");
+                els.authRoleBadge.className = "pill pill-operator";
+                els.authRoleText.textContent = "Vận hành: " + (authState.username || "Quản trị");
             } else {
-                els.authRoleBadge.className = "badge badge-guest";
-                els.authRoleText.textContent = "Chế độ xem (Khách)";
+                els.authRoleBadge.className = "pill pill-guest";
+                els.authRoleText.textContent = "Khách xem";
             }
         }
 
@@ -272,21 +491,38 @@
             els.guestBanner.style.display = isAuth ? "none" : "flex";
         }
 
+        // Giữ khả năng nhận sự kiện chạm để khi Khách bấm vào công tắc sẽ mở hộp đăng nhập thân thiện
         protectedControls.forEach((btn) => {
             if (isAuth) {
-                btn.disabled = false;
                 btn.classList.remove("auth-locked");
+                btn.setAttribute("aria-disabled", "false");
                 btn.title = btn.dataset.origTitle || "";
             } else {
-                btn.disabled = true;
                 btn.classList.add("auth-locked");
-                btn.title = "Chỉ người dùng đã đăng nhập mới được sử dụng chức năng này";
+                btn.setAttribute("aria-disabled", "true");
+                btn.title = "Đăng nhập tài khoản để điều khiển thiết bị này";
             }
         });
+
+        updateClockAndGreeting();
+    }
+
+    function openModal(modalEl, focusEl) {
+        if (!modalEl) return;
+        modalEl.classList.add("open");
+        modalEl.setAttribute("aria-hidden", "false");
+        if (focusEl) {
+            setTimeout(() => focusEl.focus(), 40);
+        }
+    }
+
+    function closeModal(modalEl) {
+        if (!modalEl) return;
+        modalEl.classList.remove("open");
+        modalEl.setAttribute("aria-hidden", "true");
     }
 
     function openLoginModal() {
-        if (!els.loginModal) return;
         if (els.loginError) {
             els.loginError.style.display = "none";
             els.loginError.textContent = "";
@@ -294,17 +530,11 @@
         if (els.loginDemoHint) {
             els.loginDemoHint.style.display = runtimeCfg.demoMode ? "block" : "none";
         }
-        els.loginModal.classList.add("open");
-        els.loginModal.setAttribute("aria-hidden", "false");
-        setTimeout(() => {
-            if (els.loginUsername) els.loginUsername.focus();
-        }, 40);
+        openModal(els.loginModal, els.loginUsername);
     }
 
     function closeLoginModal() {
-        if (!els.loginModal) return;
-        els.loginModal.classList.remove("open");
-        els.loginModal.setAttribute("aria-hidden", "true");
+        closeModal(els.loginModal);
     }
 
     function setLoggedOutState() {
@@ -322,7 +552,7 @@
         setLoggedOutState();
         openLoginModal();
         showToast(
-            errMsg || "Vui lòng đăng nhập tài khoản để sử dụng chức năng điều khiển",
+            errMsg || "Vui lòng đăng nhập tài khoản vận hành để điều khiển thiết bị",
             true
         );
     }
@@ -330,7 +560,7 @@
     function requireAuthOrPrompt() {
         if (authState.authenticated) return true;
         openLoginModal();
-        showToast("Chỉ người dùng đã đăng nhập mới được điều khiển hệ thống", true);
+        showToast("Hãy đăng nhập để mở khóa công tắc điều khiển", false);
         return false;
     }
 
@@ -358,10 +588,10 @@
         if (!savedToken) return;
 
         try {
-            const res = await fetch(apiUrl("/api/auth/me"), {
-                cache: "no-store",
-                headers: { Authorization: "Bearer " + savedToken },
-            });
+            const res = await fetch(
+                apiUrl("/api/auth/me?token=" + encodeURIComponent(savedToken)),
+                { cache: "no-store" }
+            );
             if (!res.ok) {
                 setLoggedOutState();
                 return;
@@ -388,7 +618,7 @@
         const password = String(els.loginPassword ? els.loginPassword.value : "");
 
         if (runtimeCfg.demoMode) {
-            const demoLabel = username || "Demo";
+            const demoLabel = username || "Người vận hành";
             authState.authenticated = true;
             authState.username = demoLabel;
             authState.token = "demo-session";
@@ -398,13 +628,13 @@
             if (els.loginPassword) els.loginPassword.value = "";
             applyAuthUI();
             closeLoginModal();
-            showToast("✓ Đã mở khóa điều khiển chế độ Demo mô phỏng", false);
+            showToast("✨ Đã mở khóa điều khiển chế độ Demo trực quan", false);
             return;
         }
 
         if (!username || !password) {
             if (els.loginError) {
-                els.loginError.textContent = "Vui lòng nhập đầy đủ tài khoản và mật khẩu.";
+                els.loginError.textContent = "Vui lòng nhập đầy đủ tên tài khoản và mật khẩu.";
                 els.loginError.style.display = "block";
             }
             return;
@@ -412,13 +642,19 @@
 
         if (els.btnLoginSubmit) {
             els.btnLoginSubmit.disabled = true;
-            els.btnLoginSubmit.textContent = "Đang kiểm tra...";
+            els.btnLoginSubmit.textContent = "Đang xác thực...";
         }
 
         try {
+            // Dùng text/plain khi gọi qua Tunnel khác tên miền để bỏ hoàn toàn bước chờ CORS OPTIONS
+            const isCrossOrigin = Boolean(runtimeCfg.apiBase);
             const res = await fetch(apiUrl("/api/login"), {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: {
+                    "Content-Type": isCrossOrigin
+                        ? "text/plain;charset=UTF-8"
+                        : "application/json",
+                },
                 body: JSON.stringify({ username: username, password: password }),
             });
             let data = {};
@@ -431,7 +667,7 @@
                 if (els.loginError) {
                     if (res.status === 404) {
                         els.loginError.textContent =
-                            "Web Server đang chạy trên Raspberry Pi là bản cũ (chưa có /api/login). Hãy cập nhật lại thư mục web lên Pi rồi khởi động lại chương trình!";
+                            "Web Server trên Raspberry Pi đang ở bản cũ. Hãy đồng bộ thư mục web mới lên Pi rồi chạy lại!";
                     } else {
                         els.loginError.textContent = data.error || "Sai tài khoản hoặc mật khẩu.";
                     }
@@ -449,10 +685,7 @@
             if (els.loginPassword) els.loginPassword.value = "";
             applyAuthUI();
             closeLoginModal();
-            showToast(
-                "✓ Đăng nhập thành công (" + authState.username + ") — Đã mở khóa điều khiển",
-                false
-            );
+            showToast("✨ Xin chào " + authState.username + " — Đã mở khóa điều khiển!", false);
         } catch (_err) {
             if (els.loginError) {
                 els.loginError.textContent = "Không thể kết nối tới Raspberry Pi Web Server.";
@@ -474,33 +707,43 @@
             try {
                 await fetch(apiUrl("/api/logout"), {
                     method: "POST",
-                    headers: { Authorization: "Bearer " + currentToken },
+                    headers: { "Content-Type": "text/plain;charset=UTF-8" },
+                    body: JSON.stringify({ token: currentToken }),
                 });
             } catch (_err) {}
         }
 
-        showToast("Đã đăng xuất — Chuyển về chế độ chỉ xem (Khách)", false);
+        showToast("Đã đăng xuất — Chuyển về chế độ Khách xem", false);
     }
 
     // ==================================================
-    // STATUS RENDERING
+    // STATUS, WEATHER ATMOSPHERE & SMART-HOME RENDERING
     // ==================================================
 
-    function setWebConnectionStatus(state) {
-        els.webBadge.className = "badge";
+    function setWebConnectionStatus(state, transportLabel) {
+        if (!els.webBadge || !els.webText) return;
+        els.webBadge.className = "pill";
         if (state === "online") {
-            els.webBadge.classList.add("badge-online");
-            els.webText.textContent = "Web: Trực tuyến";
+            els.webBadge.classList.add("pill-online");
+            els.webText.textContent = transportLabel || "Trực tuyến";
         } else if (state === "demo") {
-            els.webBadge.classList.add("badge-virtual");
-            els.webText.textContent = "Web: Demo (GitHub Pages)";
+            els.webBadge.classList.add("pill-virtual");
+            els.webText.textContent = "Chế độ Demo";
+            if (els.latencyTag) els.latencyTag.style.display = "none";
         } else if (state === "connecting") {
-            els.webBadge.classList.add("badge-connecting");
-            els.webText.textContent = "Web: Đang kết nối...";
+            els.webBadge.classList.add("pill-connecting");
+            els.webText.textContent = "Đang kết nối...";
         } else {
-            els.webBadge.classList.add("badge-offline");
-            els.webText.textContent = "Web: Mất kết nối";
+            els.webBadge.classList.add("pill-offline");
+            els.webText.textContent = "Mất kết nối";
+            if (els.latencyTag) els.latencyTag.style.display = "none";
         }
+    }
+
+    function updateLatencyBadge(rttMs) {
+        if (!els.latencyTag) return;
+        els.latencyTag.textContent = rttMs + " ms";
+        els.latencyTag.style.display = "";
     }
 
     function triggerPulse(element, className, durationMs) {
@@ -511,20 +754,33 @@
         setTimeout(() => element.classList.remove(className), durationMs);
     }
 
+    function flashShapeLiveTag(shape, text, durationMs) {
+        const tagEl = els.liveTags[shape];
+        const cardEl = els.cards[shape];
+        if (!tagEl) return;
+        tagEl.textContent = text;
+        if (cardEl) cardEl.classList.add("in-transit");
+        if (liveTagTimers[shape]) clearTimeout(liveTagTimers[shape]);
+        liveTagTimers[shape] = setTimeout(() => {
+            tagEl.textContent = "";
+            if (cardEl) cardEl.classList.remove("in-transit");
+        }, durationMs);
+    }
+
     function flashCylinder(cylIndex) {
         const box = els.cylBoxes[cylIndex];
         const lamp = els.cylLamps[cylIndex];
         if (!box || !lamp) return;
 
         box.classList.add("active-push");
-        lamp.textContent = "Y";
+        lamp.textContent = "Đang đón hàng!";
 
         if (cylTimers[cylIndex]) {
             clearTimeout(cylTimers[cylIndex]);
         }
         cylTimers[cylIndex] = setTimeout(() => {
             box.classList.remove("active-push");
-            lamp.textContent = "N";
+            lamp.textContent = "Sẵn sàng";
         }, 1200);
     }
 
@@ -532,30 +788,79 @@
         ["slow", "medium", "fast"].forEach((key) => {
             const btn = els.presetBtns[key];
             if (!btn) return;
-            if (key === level) {
-                btn.classList.add("active");
-            } else {
-                btn.classList.remove("active");
-            }
+            btn.classList.toggle("active", key === level);
         });
     }
 
-    function renderState(state) {
-        if (!state) return;
+    function setVisionIcon(key) {
+        const iconKey = VISION_ICONS[key] ? key : "idle";
+        if (iconKey === lastVisionIconKey || !els.visionShapeIcon) return;
+        lastVisionIconKey = iconKey;
+        els.visionShapeIcon.innerHTML = VISION_ICONS[iconKey];
+    }
 
-        // 1. Trạng thái ESP32 (Phần cứng thật vs Giả lập test tại nhà)
-        if (state.esp32_connected && state.esp32_virtual) {
-            els.espBadge.className = "badge badge-virtual";
-            els.espText.textContent = "ESP32: Chế độ giả lập";
-        } else if (state.esp32_connected) {
-            els.espBadge.className = "badge badge-online";
-            els.espText.textContent = "ESP32: Đã kết nối USB";
-        } else {
-            els.espBadge.className = "badge badge-offline";
-            els.espText.textContent = "ESP32: Chờ kết nối";
+    function applyOptimisticOverrides(rawState) {
+        const now = Date.now();
+        const state = Object.assign({}, rawState);
+        state.conveyor = Object.assign({}, rawState.conveyor || {});
+
+        if (now < optimisticLocks.runningUntil) {
+            if (Boolean(state.conveyor.running) === optimisticLocks.runningVal) {
+                optimisticLocks.runningUntil = 0;
+            } else {
+                state.conveyor.running = optimisticLocks.runningVal;
+                state.conveyor.mode = optimisticLocks.runningVal ? "automatic" : "stopped";
+            }
         }
 
-        // Trạng thái nhận diện AI (Đang bật vs Đã dừng)
+        if (now < optimisticLocks.detectionUntil) {
+            const srvDet =
+                state.detection && typeof state.detection.enabled === "boolean"
+                    ? state.detection.enabled
+                    : Boolean(state.detection_enabled);
+            if (srvDet === optimisticLocks.detectionVal) {
+                optimisticLocks.detectionUntil = 0;
+            } else {
+                state.detection = { enabled: optimisticLocks.detectionVal };
+                state.detection_enabled = optimisticLocks.detectionVal;
+            }
+        }
+
+        if (now < optimisticLocks.levelUntil) {
+            if (state.conveyor.level === optimisticLocks.levelVal) {
+                optimisticLocks.levelUntil = 0;
+            } else {
+                const p = DEMO_SPEED_PRESETS[optimisticLocks.levelVal] || 65;
+                state.conveyor.level = optimisticLocks.levelVal;
+                state.conveyor.target_percent = p;
+                state.conveyor.target_ms = pwmToMs(p);
+            }
+        }
+
+        return state;
+    }
+
+    function renderState(incomingState, opts) {
+        if (!incomingState) return;
+        const isOptimistic = Boolean(opts && opts.optimistic);
+        if (!isOptimistic) {
+            latestState = incomingState;
+        }
+        const state = isOptimistic ? incomingState : applyOptimisticOverrides(incomingState);
+
+        // 1. Trạng thái mạch điều khiển ESP32
+        if (state.esp32_connected && state.esp32_virtual) {
+            els.espBadge.className = "pill pill-virtual";
+            els.espText.textContent = "Mạch: Giả lập thông minh";
+        } else if (state.esp32_connected) {
+            els.espBadge.className = "pill pill-online";
+            els.espText.textContent = "Mạch: Đã kết nối USB";
+        } else {
+            els.espBadge.className = "pill pill-offline";
+            els.espText.textContent = "Mạch: Chờ tín hiệu";
+        }
+
+        // 2. Trạng thái nhận diện AI & Băng tải
         const detectionEnabled =
             state.detection && typeof state.detection.enabled === "boolean"
                 ? state.detection.enabled
@@ -563,22 +868,48 @@
                 ? state.detection_enabled
                 : true;
 
-        if (els.detectBadge && els.detectText) {
-            if (detectionEnabled) {
-                els.detectBadge.className = "badge badge-online";
-                els.detectText.textContent = "Nhận diện: Đang bật";
+        const conveyor = state.conveyor || {};
+        const speedPct = Math.max(0, Math.min(100, Number(conveyor.speed_percent || 0)));
+        const targetPct = Number(conveyor.target_percent || 65);
+        const speedMs = Number(conveyor.speed_ms || 0);
+        const maxMs = Number(conveyor.max_speed_ms || 0.20);
+        const levelKey = conveyor.level || "medium";
+        const levelVi = LEVEL_VI[levelKey] || "Tiêu chuẩn";
+        const levelEn = LEVEL_EN[levelKey] || "Medium";
+        const conveyorRunning = Boolean(conveyor.running);
+
+        // 3. Cập nhật 2 Công tắc Nhà thông minh (Tiles)
+        if (els.tileConveyor) {
+            els.tileConveyor.className =
+                "device-tile " + (conveyorRunning ? "is-on-emerald" : "is-off");
+        }
+        if (els.btnConveyorToggle) {
+            els.btnConveyorToggle.classList.toggle("is-on", conveyorRunning);
+            els.btnConveyorToggle.setAttribute("aria-pressed", String(conveyorRunning));
+        }
+        if (els.btnConveyorStart) {
+            els.btnConveyorStart.classList.toggle("is-current", conveyorRunning);
+        }
+        if (els.btnConveyorStop) {
+            els.btnConveyorStop.classList.toggle("is-current", !conveyorRunning);
+        }
+        if (els.conveyorStatusText) {
+            if (conveyorRunning) {
+                els.conveyorStatusText.textContent = `Đang chạy • ${levelVi}`;
+            } else if (speedPct > 0.2) {
+                els.conveyorStatusText.textContent = "Đang giảm tốc êm...";
             } else {
-                els.detectBadge.className = "badge badge-connecting";
-                els.detectText.textContent = "Nhận diện: Đã dừng";
+                els.conveyorStatusText.textContent = "Đang nghỉ";
             }
         }
 
-        if (els.detectionStatusText) {
-            els.detectionStatusText.className =
-                "ctrl-status " + (detectionEnabled ? "status-active" : "status-paused");
-            els.detectionStatusText.textContent = detectionEnabled
-                ? "Đang nhận diện"
-                : "Đã dừng nhận diện";
+        if (els.tileDetection) {
+            els.tileDetection.className =
+                "device-tile " + (detectionEnabled ? "is-on-violet" : "is-paused-amber");
+        }
+        if (els.btnDetectionToggle) {
+            els.btnDetectionToggle.classList.toggle("is-on", detectionEnabled);
+            els.btnDetectionToggle.setAttribute("aria-pressed", String(detectionEnabled));
         }
         if (els.btnDetectionStart) {
             els.btnDetectionStart.classList.toggle("is-current", detectionEnabled);
@@ -586,8 +917,13 @@
         if (els.btnDetectionStop) {
             els.btnDetectionStop.classList.toggle("is-current", !detectionEnabled);
         }
+        if (els.detectionStatusText) {
+            els.detectionStatusText.textContent = detectionEnabled
+                ? "Đang quan sát tự động"
+                : "Tạm nghỉ (Băng vẫn chạy)";
+        }
 
-        // Cập nhật nhãn m/s cho 3 nút tốc độ nếu server gửi cấu hình
+        // 4. Đồng hồ vận tốc & 3 mức tốc độ
         if (state.presets) {
             ["slow", "medium", "fast"].forEach((k) => {
                 if (state.presets[k] && els.presetMsLabels[k]) {
@@ -597,7 +933,154 @@
             });
         }
 
-        // 2. Bộ đếm vật thể đã đẩy vào khay
+        els.speedValue.textContent = speedMs.toFixed(2);
+        els.gaugeMaxLabel.textContent = maxMs.toFixed(2) + " m/s";
+        if (els.heroSpeedMetric) {
+            els.heroSpeedMetric.textContent = conveyorRunning
+                ? `${speedMs.toFixed(2)} m/s (${levelVi})`
+                : "Đang dừng";
+        }
+
+        const ratio = maxMs > 0 ? Math.max(0, Math.min(1, speedMs / maxMs)) : 0;
+        const dashOffset = GAUGE_ARC_LENGTH * (1 - ratio);
+        els.gaugeArc.style.strokeDashoffset = dashOffset.toFixed(2);
+
+        els.speedPwmTag.textContent = `${levelVi} (${levelEn}) • ${Math.round(speedPct)}%`;
+        setActivePresetButton(levelKey);
+
+        if (conveyorRunning || speedPct > 0.2) {
+            els.modeBadge.className = "state-pill state-running";
+            els.modeBadge.textContent = conveyorRunning ? "Đang hoạt động" : "Đang dừng êm...";
+        } else {
+            els.modeBadge.className = "state-pill state-stopped";
+            els.modeBadge.textContent = "Đang nghỉ";
+        }
+
+        if (!conveyorRunning && speedPct <= 0.2) {
+            els.speedStateLabel.textContent = `Đang nghỉ • Đã chọn sẵn mức ${levelVi} (${targetPct}% PWM)`;
+            els.beltStripes.style.animationPlayState = "paused";
+        } else if (!conveyorRunning && speedPct > 0.2) {
+            els.speedStateLabel.textContent = "Đang giảm tốc nhẹ nhàng về 0 m/s...";
+            const animDuration = Math.max(0.24, 1.5 - (speedPct / 100) * 1.2);
+            els.beltStripes.style.animationDuration = animDuration.toFixed(2) + "s";
+            els.beltStripes.style.animationPlayState = "running";
+        } else {
+            if (Math.abs(speedPct - targetPct) <= 1.5) {
+                els.speedStateLabel.textContent = detectionEnabled
+                    ? `Đang lướt ổn định ở mức ${levelVi}`
+                    : "Băng tải đang chạy tự do (Mắt thần AI tạm nghỉ)";
+            } else if (speedPct < targetPct) {
+                els.speedStateLabel.textContent = `Đang tăng tốc êm lên mức ${levelVi}...`;
+            } else {
+                els.speedStateLabel.textContent = `Đang điều chỉnh tốc độ về mức ${levelVi}...`;
+            }
+            const animDuration = Math.max(0.24, 1.5 - (speedPct / 100) * 1.2);
+            els.beltStripes.style.animationDuration = animDuration.toFixed(2) + "s";
+            els.beltStripes.style.animationPlayState = "running";
+        }
+
+        // 5. Góc nhìn Camera AI & Khí quyển Hero (Weather-style Atmosphere)
+        const vision = state.vision || {};
+        const vStage = !detectionEnabled ? "paused" : vision.stage || "idle";
+        const vShape = vision.shape;
+        const vShapeVi = vShape ? SHAPE_VI[vShape] || vShape : "";
+        const vConfPct =
+            vision.confidence !== null && vision.confidence !== undefined
+                ? Math.round(Number(vision.confidence) * 100)
+                : null;
+        const vTargetCyl = vision.target_cylinder;
+        const inTransit = Number(vision.in_transit_count || 0);
+
+        if (els.detectText) {
+            els.detectText.textContent = detectionEnabled ? "Đang quan sát" : "Đang tạm nghỉ";
+        }
+        if (els.detectBadge) {
+            els.detectBadge.className =
+                "vision-dot " + (detectionEnabled ? "dot-online" : "dot-paused");
+        }
+        if (els.aiPerfMetric) {
+            if (vision.fps && Number(vision.fps) > 0) {
+                els.aiPerfMetric.textContent =
+                    `${Number(vision.fps).toFixed(0)} FPS` +
+                    (vision.inference_ms ? ` • ${ Math.round(Number(vision.inference_ms)) } ms` : "");
+            } else {
+                els.aiPerfMetric.textContent = detectionEnabled ? "Sẵn sàng" : "Tạm nghỉ";
+            }
+        }
+        if (els.inTransitMetric) {
+            els.inTransitMetric.textContent =
+                inTransit > 0 ? `${inTransit} vật đang tới khay` : "Trống thoáng";
+        }
+
+        if (els.visionCard) {
+            els.visionCard.className = "vision-widget stage-" + vStage;
+        }
+
+        if (vStage === "paused") {
+            setVisionIcon("paused");
+            els.visionConfBadge.textContent = "Tạm nghỉ";
+            els.visionStatusTitle.textContent = "Mắt thần AI đang tạm nghỉ";
+            els.visionStatusSub.textContent = "Băng tải vẫn vận hành bình thường theo ý bạn";
+        } else if (vStage === "confirmed" && vShape) {
+            setVisionIcon(vShape);
+            els.visionConfBadge.textContent = vConfPct ? `${vConfPct}% chính xác` : "Đã xác nhận";
+            els.visionStatusTitle.textContent = `Đã nhận diện: ${vShapeVi}!`;
+            els.visionStatusSub.textContent = vTargetCyl
+                ? `Đang chuyển nhịp nhàng về Khay số ${vTargetCyl}`
+                : "Đã gửi lệnh phân loại xuống băng tải";
+            if (!isFirstRender) {
+                flashShapeLiveTag(vShape, `→ Đang đi về Khay ${vTargetCyl || ""}`, 2400);
+            }
+        } else if (vStage === "scanning" && vShape) {
+            setVisionIcon(vShape);
+            els.visionConfBadge.textContent = vConfPct ? `Đang quét ${vConfPct}%` : "Đang quét...";
+            els.visionStatusTitle.textContent = `Phát hiện ${vShapeVi}...`;
+            els.visionStatusSub.textContent = "Đang giữ nhịp xác nhận hình khối 3D";
+        } else {
+            setVisionIcon("idle");
+            els.visionConfBadge.textContent = conveyorRunning ? "Trực tiếp" : "Chế độ chờ";
+            els.visionStatusTitle.textContent = conveyorRunning
+                ? "Đang quan sát vùng nhận diện"
+                : "Camera sẵn sàng quan sát";
+            els.visionStatusSub.textContent = conveyorRunning
+                ? "Đặt khối 3D lên băng tải để phân loại tự động"
+                : "Khởi động băng tải để bắt đầu đón vật phẩm";
+        }
+
+        // Cập nhật câu chào và bầu không khí tổng thể trên Hero Card
+        if (els.heroCard && els.heroHeadline && els.heroSummary) {
+            if (vStage === "confirmed" && vShape) {
+                els.heroCard.className = "hero-card mood-detect";
+                els.heroHeadline.textContent = `Vừa phát hiện ${vShapeVi}!`;
+                els.heroSummary.textContent =
+                    `Mắt thần AI đã nhận diện ${vShapeVi}` +
+                    (vConfPct ? ` với độ tin cậy ${vConfPct}%` : "") +
+                    ` và điều phối cánh tay Khay số ${vTargetCyl || 1} sẵn sàng đón hàng.`;
+            } else if (vStage === "scanning" && vShape) {
+                els.heroCard.className = "hero-card mood-detect";
+                els.heroHeadline.textContent = `Đang ngắm nhìn ${vShapeVi}...`;
+                els.heroSummary.textContent =
+                    "Một vật thể mới vừa lọt vào khung hình Camera Pi 5 — hệ thống đang khóa mục tiêu trong tích tắc.";
+            } else if (conveyorRunning && detectionEnabled) {
+                els.heroCard.className = "hero-card mood-active";
+                els.heroHeadline.textContent = "Mọi thứ đang vận hành nhịp nhàng";
+                els.heroSummary.textContent =
+                    `Băng tải đang trôi êm ở chế độ ${levelVi} (${speedMs.toFixed(2)} m/s), ` +
+                    "Camera AI đang mở và sẵn sàng phân loại từng vật phẩm.";
+            } else if (conveyorRunning && !detectionEnabled) {
+                els.heroCard.className = "hero-card mood-manual";
+                els.heroHeadline.textContent = "Băng tải đang chạy tự do";
+                els.heroSummary.textContent =
+                    "Nhận diện AI đang tạm nghỉ theo lựa chọn của bạn — vật phẩm trên băng sẽ đi thẳng mà không kích hoạt xilanh.";
+            } else {
+                els.heroCard.className = "hero-card mood-calm";
+                els.heroHeadline.textContent = "Hệ thống đang nghỉ ngơi";
+                els.heroSummary.textContent =
+                    "Không gian đang yên tĩnh. Chạm nhẹ vào công tắc Băng tải chuyền bên dưới bất cứ lúc nào để bắt đầu mẻ mới.";
+            }
+        }
+
+        // 6. Bộ đếm sản lượng từng Khay
         const counts = state.counts || { Cube: 0, Cuboid: 0, Cylinder: 0, total: 0 };
         const total = counts.total || 0;
         els.countTotal.textContent = String(total);
@@ -618,118 +1101,74 @@
             els.counts[shape].textContent = String(val);
             els.bars[shape].style.width = sharePct + "%";
             if (els.shares[shape]) {
-                els.shares[shape].textContent = sharePct + "% tổng sản lượng";
+                els.shares[shape].textContent =
+                    total > 0 ? `Chiếm ${sharePct}% mẻ hàng` : "Chưa có vật phẩm";
             }
 
             if (shapeToCyl[shape]) {
-                els.trays[shape].textContent = "Khay Xilanh " + shapeToCyl[shape];
+                els.trays[shape].textContent = "Khay số " + shapeToCyl[shape];
             }
 
             if (!isFirstRender && val > (previousCounts[shape] || 0)) {
-                triggerPulse(els.cards[shape], "pulse", 900);
+                triggerPulse(els.cards[shape], "pulse", 950);
+                flashShapeLiveTag(shape, "✓ Vừa vào khay!", 1800);
             }
             previousCounts[shape] = val;
         });
 
-        // 3. Tốc độ băng tải (m/s), trạng thái chạy/dừng & 3 mức Slow / Medium / Fast
-        const conveyor = state.conveyor || {};
-        const speedPct = Math.max(0, Math.min(100, Number(conveyor.speed_percent || 0)));
-        const targetPct = Number(conveyor.target_percent || 0);
-        const speedMs = Number(conveyor.speed_ms || 0);
-        const maxMs = Number(conveyor.max_speed_ms || 0.20);
-        const levelKey = conveyor.level || "medium";
-        const levelLabel = LEVEL_LABELS[levelKey] || "Medium";
-        const conveyorRunning = Boolean(conveyor.running);
-
-        els.speedValue.textContent = speedMs.toFixed(2);
-        els.gaugeMaxLabel.textContent = maxMs.toFixed(2) + " m/s";
-
-        const ratio = maxMs > 0 ? Math.max(0, Math.min(1, speedMs / maxMs)) : 0;
-        const dashOffset = GAUGE_ARC_LENGTH * (1 - ratio);
-        els.gaugeArc.style.strokeDashoffset = dashOffset.toFixed(2);
-
-        els.speedPwmTag.textContent = `${levelLabel} • ${Math.round(speedPct)}% PWM`;
-        setActivePresetButton(levelKey);
-
-        if (els.btnConveyorStart) {
-            els.btnConveyorStart.classList.toggle("is-current", conveyorRunning);
-        }
-        if (els.btnConveyorStop) {
-            els.btnConveyorStop.classList.toggle("is-current", !conveyorRunning);
-        }
-
-        if (conveyorRunning || speedPct > 0.2) {
-            els.modeBadge.className = "mode-badge mode-automatic";
-            els.modeBadge.textContent = conveyorRunning ? "Đang chạy" : "Đang dừng...";
-        } else {
-            els.modeBadge.className = "mode-badge mode-stopped";
-            els.modeBadge.textContent = "Đang dừng";
-        }
-
-        if (els.conveyorStatusText) {
-            if (conveyorRunning) {
-                els.conveyorStatusText.className = "ctrl-status status-active";
-                els.conveyorStatusText.textContent = "Đang chạy";
-            } else if (speedPct > 0.2) {
-                els.conveyorStatusText.className = "ctrl-status status-paused";
-                els.conveyorStatusText.textContent = "Đang giảm tốc...";
-            } else {
-                els.conveyorStatusText.className = "ctrl-status status-stopped";
-                els.conveyorStatusText.textContent = "Đang dừng";
-            }
-        }
-
-        if (!conveyorRunning && speedPct <= 0.2) {
-            els.speedStateLabel.textContent = `Đã dừng • Mức chọn: ${levelLabel} (${targetPct}% PWM)`;
-            els.beltStripes.style.animationPlayState = "paused";
-        } else if (!conveyorRunning && speedPct > 0.2) {
-            els.speedStateLabel.textContent = "Đang giảm tốc để dừng...";
-            const animDuration = Math.max(0.24, 1.55 - (speedPct / 100) * 1.25);
-            els.beltStripes.style.animationDuration = animDuration.toFixed(2) + "s";
-            els.beltStripes.style.animationPlayState = "running";
-        } else {
-            if (Math.abs(speedPct - targetPct) <= 1.2) {
-                els.speedStateLabel.textContent = detectionEnabled
-                    ? "Đang chạy ổn định"
-                    : "Băng tải đang chạy (Đã dừng nhận diện)";
-            } else if (speedPct < targetPct) {
-                els.speedStateLabel.textContent = "Đang tăng tốc...";
-            } else {
-                els.speedStateLabel.textContent = "Đang giảm tốc...";
-            }
-            const animDuration = Math.max(0.24, 1.55 - (speedPct / 100) * 1.25);
-            els.beltStripes.style.animationDuration = animDuration.toFixed(2) + "s";
-            els.beltStripes.style.animationPlayState = "running";
-        }
-
-        // 4. Trạng thái Xilanh 1-2-3 & nhật ký
-        els.lastRawMsg.textContent = state.last_cylinder_message || "Chưa có tín hiệu đẩy xilanh";
+        // 7. Cánh tay khí nén & Dòng thời gian thân thiện
+        els.lastRawMsg.textContent = state.last_cylinder_message || "Đang chờ hoạt động mới";
 
         for (let i = 1; i <= 3; i++) {
             const cData = cylinders["xilanh" + i] || {};
-            els.cylClasses[i].textContent = cData.mapped_class || "--";
+            const mapped = cData.mapped_class;
+            els.cylClasses[i].textContent = SHAPE_VI[mapped] || mapped || "--";
             els.cylCounts[i].textContent = String(cData.push_count || 0);
         }
 
         const recentEvents = state.recent_events || [];
         if (recentEvents.length > 0) {
             const newest = recentEvents[0];
-            if (!isFirstRender && newest.id > lastEventId && Array.isArray(newest.cylinders)) {
-                newest.cylinders.forEach((cylIdx) => flashCylinder(cylIdx));
+            if (!isFirstRender && newest.id > lastEventId) {
+                if (newest.kind !== "detect" && Array.isArray(newest.cylinders)) {
+                    newest.cylinders.forEach((cylIdx) => flashCylinder(cylIdx));
+                }
             }
             lastEventId = newest.id;
 
             els.eventLog.innerHTML = recentEvents
                 .map((evt) => {
+                    const viName = SHAPE_VI[evt.shape] || evt.shape || "Vật thể";
+                    if (evt.kind === "detect") {
+                        const confStr =
+                            evt.confidence !== null && evt.confidence !== undefined
+                                ? ` (${Math.round(Number(evt.confidence) * 100)}%)`
+                                : "";
+                        const destStr = evt.target_cylinder
+                            ? ` → điều hướng về Khay số ${evt.target_cylinder}`
+                            : "";
+                        return (
+                            `<li>` +
+                            `<span class="evt-left">` +
+                            `<span class="evt-time">${escapeHtml(evt.time)}</span>` +
+                            `<span class="evt-badge evt-badge-detect">AI nhận diện</span>` +
+                            `<span>Phát hiện <strong>${escapeHtml(viName)}</strong>${escapeHtml(confStr)}${escapeHtml(destStr)}</span>` +
+                            `</span>` +
+                            `<span class="evt-raw">${escapeHtml(evt.raw)}</span>` +
+                            `</li>`
+                        );
+                    }
+
                     const cylLabel =
                         evt.cylinders && evt.cylinders.length
-                            ? "Xilanh " + evt.cylinders.join(", ")
-                            : "Xilanh";
+                            ? "Khay số " + evt.cylinders.join(", ")
+                            : "Khay hàng";
                     return (
                         `<li>` +
                         `<span class="evt-left">` +
                         `<span class="evt-time">${escapeHtml(evt.time)}</span>` +
-                        `<strong>${escapeHtml(cylLabel)}</strong> đã đẩy <strong>${escapeHtml(evt.shape)}</strong>` +
+                        `<span class="evt-badge evt-badge-push">Đã phân loại</span>` +
+                        `<span><strong>${escapeHtml(cylLabel)}</strong> đã đón thành công <strong>${escapeHtml(viName)}</strong></span>` +
                         `</span>` +
                         `<span class="evt-raw">${escapeHtml(evt.raw)}</span>` +
                         `</li>`
@@ -738,7 +1177,7 @@
                 .join("");
         } else {
             els.eventLog.innerHTML =
-                `<li class="event-empty">Đang chờ tín hiệu đẩy vật đầu tiên...</li>`;
+                `<li class="event-empty">Chưa có hoạt động nào trong phiên này — Hãy bật băng tải để bắt đầu!</li>`;
         }
 
         isFirstRender = false;
@@ -780,6 +1219,7 @@
                 enabled: demoSim.detectionEnabled,
             },
             detection_enabled: demoSim.detectionEnabled,
+            vision: Object.assign({}, demoSim.vision),
             presets: {
                 slow: { pwm_percent: 50, speed_ms: pwmToMs(50) },
                 medium: { pwm_percent: 65, speed_ms: pwmToMs(65) },
@@ -810,44 +1250,82 @@
         setInterval(function () {
             const effectiveTarget = demoSim.running ? demoSim.configuredPwm : 0;
             const diff = effectiveTarget - demoSim.currentPwm;
-            if (Math.abs(diff) <= 2.5) {
+            if (Math.abs(diff) <= 4.0) {
                 demoSim.currentPwm = effectiveTarget;
             } else if (diff > 0) {
-                demoSim.currentPwm = Math.round((demoSim.currentPwm + 2.5) * 10) / 10;
+                demoSim.currentPwm = Math.round((demoSim.currentPwm + 4.0) * 10) / 10;
             } else {
-                demoSim.currentPwm = Math.round((demoSim.currentPwm - 2.5) * 10) / 10;
+                demoSim.currentPwm = Math.round((demoSim.currentPwm - 4.0) * 10) / 10;
             }
 
             demoSim.tick += 1;
-            if (
-                demoSim.running &&
-                demoSim.detectionEnabled &&
-                demoSim.tick > 0 &&
-                demoSim.tick % 14 === 0
-            ) {
-                const picked = shapeDefs[Math.floor(Math.random() * shapeDefs.length)];
-                demoSim.counts[picked.name] += 1;
-                demoSim.cylCounts[picked.cyl] += 1;
-                demoSim.eventSeq += 1;
+            const cycle = demoSim.tick % 16;
 
-                const rawLine =
-                    `xilanh1:${picked.cyl === 1 ? "y" : "n"}, ` +
-                    `xilanh2:${picked.cyl === 2 ? "y" : "n"}, ` +
-                    `xilanh3:${picked.cyl === 3 ? "y" : "n"}, ` +
-                    `class_id:${picked.cid}`;
-                demoSim.lastRaw = rawLine;
+            if (demoSim.running && demoSim.detectionEnabled && demoSim.tick >= 4) {
+                if (cycle === 4) {
+                    demoSim.activeItem =
+                        shapeDefs[Math.floor(Math.random() * shapeDefs.length)];
+                    demoSim.vision.stage = "scanning";
+                    demoSim.vision.shape = demoSim.activeItem.name;
+                    demoSim.vision.target_cylinder = demoSim.activeItem.cyl;
+                    demoSim.vision.confidence = 0.89;
+                } else if (cycle === 6 && demoSim.activeItem) {
+                    const picked = demoSim.activeItem;
+                    const conf = 0.94 + Math.round(Math.random() * 5) / 100;
+                    demoSim.vision.stage = "confirmed";
+                    demoSim.vision.shape = picked.name;
+                    demoSim.vision.target_cylinder = picked.cyl;
+                    demoSim.vision.confidence = conf;
+                    demoSim.vision.in_transit_count = 1;
 
-                const nowStr = new Date().toTimeString().slice(0, 8);
-                demoSim.recentEvents.unshift({
-                    id: demoSim.eventSeq,
-                    time: nowStr,
-                    cylinders: [picked.cyl],
-                    shape: picked.name,
-                    raw: rawLine,
-                });
-                if (demoSim.recentEvents.length > 12) {
-                    demoSim.recentEvents.pop();
+                    demoSim.eventSeq += 1;
+                    const nowStr = new Date().toTimeString().slice(0, 8);
+                    demoSim.recentEvents.unshift({
+                        id: demoSim.eventSeq,
+                        kind: "detect",
+                        time: nowStr,
+                        cylinders: [],
+                        target_cylinder: picked.cyl,
+                        shape: picked.name,
+                        confidence: conf,
+                        raw: `camera:${picked.name.toLowerCase()} -> khay ${picked.cyl}`,
+                    });
+                    if (demoSim.recentEvents.length > 16) demoSim.recentEvents.pop();
+                } else if (cycle === 9 && demoSim.activeItem) {
+                    demoSim.vision.stage = "idle";
+                    demoSim.vision.shape = null;
+                    demoSim.vision.confidence = null;
+                } else if (cycle === 12 && demoSim.activeItem) {
+                    const picked = demoSim.activeItem;
+                    demoSim.counts[picked.name] += 1;
+                    demoSim.cylCounts[picked.cyl] += 1;
+                    demoSim.vision.in_transit_count = 0;
+                    demoSim.eventSeq += 1;
+
+                    const rawLine =
+                        `xilanh1:${picked.cyl === 1 ? "y" : "n"}, ` +
+                        `xilanh2:${picked.cyl === 2 ? "y" : "n"}, ` +
+                        `xilanh3:${picked.cyl === 3 ? "y" : "n"}, ` +
+                        `class_id:${picked.cid}`;
+                    demoSim.lastRaw = rawLine;
+
+                    const nowStr = new Date().toTimeString().slice(0, 8);
+                    demoSim.recentEvents.unshift({
+                        id: demoSim.eventSeq,
+                        kind: "push",
+                        time: nowStr,
+                        cylinders: [picked.cyl],
+                        shape: picked.name,
+                        raw: rawLine,
+                    });
+                    if (demoSim.recentEvents.length > 16) demoSim.recentEvents.pop();
+                    demoSim.activeItem = null;
                 }
+            } else {
+                demoSim.activeItem = null;
+                demoSim.vision.stage = demoSim.detectionEnabled ? "idle" : "paused";
+                demoSim.vision.shape = null;
+                demoSim.vision.in_transit_count = 0;
             }
 
             renderState(buildDemoSnapshot());
@@ -855,7 +1333,72 @@
     }
 
     // ==================================================
-    // PROTECTED CONTROL ACTIONS
+    // ULTRA-FAST COMMAND TRANSPORT (WS PRIMARY -> PREFLIGHT-FREE HTTP)
+    // ==================================================
+
+    function sendCommandOverWS(action, payload) {
+        return new Promise((resolve, reject) => {
+            if (!wsConnected || !wsSocket || wsSocket.readyState !== WebSocket.OPEN) {
+                reject(new Error("WS_NOT_READY"));
+                return;
+            }
+            wsReqSeq += 1;
+            const reqId = "r" + wsReqSeq;
+            const timer = setTimeout(() => {
+                delete wsPendingReqs[reqId];
+                reject(new Error("WS_TIMEOUT"));
+            }, 2200);
+
+            wsPendingReqs[reqId] = { resolve: resolve, reject: reject, timer: timer };
+            try {
+                wsSocket.send(
+                    JSON.stringify({
+                        type: "cmd",
+                        req_id: reqId,
+                        action: action,
+                        token: authState.token,
+                        payload: payload || {},
+                    })
+                );
+            } catch (err) {
+                clearTimeout(timer);
+                delete wsPendingReqs[reqId];
+                reject(err);
+            }
+        });
+    }
+
+    async function sendCommandOverHTTP(endpoint, payload) {
+        const isCrossOrigin = Boolean(runtimeCfg.apiBase);
+        const bodyObj = Object.assign({}, payload || {}, { token: authState.token });
+        const headers = isCrossOrigin
+            ? { "Content-Type": "text/plain;charset=UTF-8" }
+            : buildAuthHeaders({ "Content-Type": "application/json" });
+
+        const res = await fetch(apiUrl(endpoint), {
+            method: "POST",
+            headers: headers,
+            body: JSON.stringify(bodyObj),
+        });
+        let data = {};
+        try {
+            data = await res.json();
+        } catch (_e) {
+            data = {};
+        }
+        return Object.assign({ status: res.status, ok: res.ok && data.ok !== false }, data);
+    }
+
+    async function dispatchControl(action, endpoint, payload) {
+        try {
+            return await sendCommandOverWS(action, payload);
+        } catch (_wsErr) {
+            return await sendCommandOverHTTP(endpoint, payload);
+        }
+    }
+
+    // ==================================================
+    // OPTIMISTIC SMART-HOME CONTROL ACTIONS (0ms UI DELAY)
     // ==================================================
 
     async function requestConveyorRunning(runningBool) {
@@ -867,35 +1410,46 @@
             demoSim.running = targetRun;
             renderState(buildDemoSnapshot());
             showToast(
-                targetRun ? "✓ Đã khởi động băng tải" : "✓ Đã dừng băng tải",
+                targetRun ? "▶️ Băng tải đã bắt đầu lướt êm" : "⏹️ Đã dừng băng tải an toàn",
                 false
             );
             return;
         }
 
+        // Cập nhật giao diện tức thì (0ms Optimistic UI)
+        optimisticLocks.runningUntil = Date.now() + 950;
+        optimisticLocks.runningVal = targetRun;
+        if (latestState) {
+            const optimistic = applyOptimisticOverrides(latestState);
+            renderState(optimistic, { optimistic: true });
+        }
+
         try {
-            const res = await fetch(apiUrl("/api/conveyor"), {
-                method: "POST",
-                headers: buildAuthHeaders({ "Content-Type": "application/json" }),
-                body: JSON.stringify({ running: targetRun }),
+            const reply = await dispatchControl("conveyor", "/api/conveyor", {
+                running: targetRun,
             });
-            const data = await res.json();
-            if (res.status === 401) {
-                handleUnauthorizedResponse(data.error);
+            if (reply.status === 401) {
+                optimisticLocks.runningUntil = 0;
+                if (latestState) renderState(latestState);
+                handleUnauthorizedResponse(reply.error);
                 return;
             }
-            if (!res.ok) {
-                showToast(data.error || "Không thể điều khiển băng tải", true);
+            if (!reply.ok) {
+                optimisticLocks.runningUntil = 0;
+                if (latestState) renderState(latestState);
+                showToast(reply.error || "Không thể điều khiển băng tải", true);
                 return;
             }
-            if (data.state) {
-                renderState(data.state);
+            if (reply.state) {
+                renderState(reply.state);
             }
             showToast(
-                targetRun ? "✓ Đã khởi động băng tải" : "✓ Đã dừng băng tải",
+                targetRun ? "▶️ Đã khởi động băng tải" : "⏹️ Đã dừng băng tải",
                 false
             );
         } catch (_err) {
+            optimisticLocks.runningUntil = 0;
+            if (latestState) renderState(latestState);
             showToast("Mất kết nối tới Raspberry Pi Web Server", true);
         }
     }
@@ -910,38 +1464,48 @@
             renderState(buildDemoSnapshot());
             showToast(
                 targetEnabled
-                    ? "✓ Đã bật nhận diện vật thể AI"
-                    : "✓ Đã dừng nhận diện AI (Băng tải vẫn chạy bình thường)",
+                    ? "👁️ Đã bật Mắt thần AI nhận diện"
+                    : "😌 Mắt thần AI tạm nghỉ (Băng tải vẫn chạy)",
                 false
             );
             return;
         }
 
+        optimisticLocks.detectionUntil = Date.now() + 950;
+        optimisticLocks.detectionVal = targetEnabled;
+        if (latestState) {
+            const optimistic = applyOptimisticOverrides(latestState);
+            renderState(optimistic, { optimistic: true });
+        }
+
         try {
-            const res = await fetch(apiUrl("/api/detection"), {
-                method: "POST",
-                headers: buildAuthHeaders({ "Content-Type": "application/json" }),
-                body: JSON.stringify({ enabled: targetEnabled }),
+            const reply = await dispatchControl("detection", "/api/detection", {
+                enabled: targetEnabled,
             });
-            const data = await res.json();
-            if (res.status === 401) {
-                handleUnauthorizedResponse(data.error);
+            if (reply.status === 401) {
+                optimisticLocks.detectionUntil = 0;
+                if (latestState) renderState(latestState);
+                handleUnauthorizedResponse(reply.error);
                 return;
             }
-            if (!res.ok) {
-                showToast(data.error || "Không thể thay đổi trạng thái nhận diện", true);
+            if (!reply.ok) {
+                optimisticLocks.detectionUntil = 0;
+                if (latestState) renderState(latestState);
+                showToast(reply.error || "Không thể đổi trạng thái nhận diện", true);
                 return;
             }
-            if (data.state) {
-                renderState(data.state);
+            if (reply.state) {
+                renderState(reply.state);
             }
             showToast(
                 targetEnabled
-                    ? "✓ Đã bật nhận diện vật thể AI"
-                    : "✓ Đã dừng nhận diện AI (Băng tải vẫn chạy bình thường)",
+                    ? "👁️ Đã bật Mắt thần AI nhận diện"
+                    : "😌 Mắt thần AI tạm nghỉ (Băng tải vẫn chạy)",
                 false
             );
         } catch (_err) {
+            optimisticLocks.detectionUntil = 0;
+            if (latestState) renderState(latestState);
             showToast("Mất kết nối tới Raspberry Pi Web Server", true);
         }
     }
@@ -957,72 +1521,305 @@
             demoSim.level = level;
             demoSim.configuredPwm = pwm;
             renderState(buildDemoSnapshot());
-            const label = LEVEL_LABELS[level] || level;
-            const suffix = demoSim.running ? "" : " (Bấm 'Chạy băng tải' để khởi động)";
+            const label = LEVEL_VI[level] || level;
+            const suffix = demoSim.running ? "" : " (Bật băng tải để chạy)";
             showToast(
-                `✓ Đã chọn mức ${label}: ${pwmToMs(pwm).toFixed(2)} m/s (${pwm}% PWM)${suffix}`,
+                `⚡ Đã chọn chế độ ${label}: ${pwmToMs(pwm).toFixed(2)} m/s${suffix}`,
                 false
             );
             return;
         }
 
+        optimisticLocks.levelUntil = Date.now() + 950;
+        optimisticLocks.levelVal = level;
+        if (latestState) {
+            const optimistic = applyOptimisticOverrides(latestState);
+            renderState(optimistic, { optimistic: true });
+        }
+
         try {
-            const res = await fetch(apiUrl("/api/speed"), {
-                method: "POST",
-                headers: buildAuthHeaders({ "Content-Type": "application/json" }),
-                body: JSON.stringify({ level: level }),
-            });
-            const data = await res.json();
-            if (res.status === 401) {
-                handleUnauthorizedResponse(data.error);
+            const reply = await dispatchControl("speed", "/api/speed", { level: level });
+            if (reply.status === 401) {
+                optimisticLocks.levelUntil = 0;
+                if (latestState) renderState(latestState);
+                handleUnauthorizedResponse(reply.error);
                 return;
             }
-            if (!res.ok) {
-                showToast(data.error || "Không thể đổi tốc độ băng tải", true);
+            if (!reply.ok) {
+                optimisticLocks.levelUntil = 0;
+                if (latestState) renderState(latestState);
+                showToast(reply.error || "Không thể đổi tốc độ băng tải", true);
                 return;
             }
-            const label = LEVEL_LABELS[data.level] || level;
-            const suffix = data.running === false ? " (Bấm 'Chạy băng tải' để khởi động)" : "";
+            if (reply.state) {
+                renderState(reply.state);
+            }
+            const label = LEVEL_VI[reply.level || level] || level;
+            const suffix = reply.running === false ? " (Chạm công tắc Băng tải để chạy)" : "";
             showToast(
-                `✓ Đã chọn mức ${label}: ${Number(data.speed_ms).toFixed(2)} m/s (${data.pwm_percent}% PWM)${suffix}`,
+                `⚡ Chế độ ${label}: ${Number(reply.speed_ms || pwmToMs(DEMO_SPEED_PRESETS[level])).toFixed(2)} m/s${suffix}`,
                 false
             );
         } catch (_err) {
+            optimisticLocks.levelUntil = 0;
+            if (latestState) renderState(latestState);
             showToast("Mất kết nối tới Raspberry Pi Web Server", true);
         }
     }
 
+    async function executeResetCounts() {
+        closeModal(els.resetModal);
+
+        if (runtimeCfg.demoMode) {
+            demoSim.counts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
+            demoSim.cylCounts = { 1: 0, 2: 0, 3: 0 };
+            demoSim.lastRaw = null;
+            demoSim.recentEvents = [];
+            previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
+            renderState(buildDemoSnapshot());
+            showToast("✨ Đã làm mới bộ đếm cho mẻ hàng mới", false);
+            return;
+        }
+
+        try {
+            const reply = await dispatchControl("reset", "/api/reset", {});
+            if (reply.status === 401) {
+                handleUnauthorizedResponse(reply.error);
+                return;
+            }
+            if (reply.ok) {
+                previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
+                if (reply.state) renderState(reply.state);
+                showToast("✨ Đã làm mới bộ đếm cho mẻ hàng mới", false);
+            }
+        } catch (_err) {
+            showToast("Không thể kết nối tới Server để làm mới bộ đếm", true);
+        }
+    }
+
     // ==================================================
-    // EVENT LISTENERS & REALTIME CONNECTION
+    // REALTIME CONNECTION ENGINE (WEBSOCKET -> SSE -> POLLING)
     // ==================================================
 
-    if (els.btnLogin) {
-        els.btnLogin.addEventListener("click", openLoginModal);
-    }
-    if (els.btnBannerLogin) {
-        els.btnBannerLogin.addEventListener("click", openLoginModal);
-    }
-    if (els.btnLogout) {
-        els.btnLogout.addEventListener("click", handleLogout);
-    }
-    if (els.btnLoginClose) {
-        els.btnLoginClose.addEventListener("click", closeLoginModal);
-    }
-    if (els.btnLoginCancel) {
-        els.btnLoginCancel.addEventListener("click", closeLoginModal);
-    }
-    if (els.loginModal) {
-        els.loginModal.addEventListener("click", function (evt) {
-            if (evt.target === els.loginModal) {
-                closeLoginModal();
+    async function fetchStatusOnce() {
+        try {
+            const t0 = performance.now();
+            const res = await fetch(apiUrl("/api/status"), { cache: "no-store" });
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            const data = await res.json();
+            const rtt = Math.max(1, Math.round(performance.now() - t0));
+            if (!wsConnected) {
+                setWebConnectionStatus("online", sseSource ? "Trực tuyến" : "Đồng bộ");
+                updateLatencyBadge(rtt);
             }
+            renderState(data);
+        } catch (_err) {
+            if (!wsConnected) {
+                setWebConnectionStatus("offline");
+            }
+        }
+    }
+
+    function startPollingFallback() {
+        if (pollIntervalId !== null || wsConnected) return;
+        pollIntervalId = setInterval(fetchStatusOnce, 1200);
+    }
+
+    function stopPollingFallback() {
+        if (pollIntervalId !== null) {
+            clearInterval(pollIntervalId);
+            pollIntervalId = null;
+        }
+    }
+
+    function stopSSEFallback() {
+        if (sseSource) {
+            try {
+                sseSource.close();
+            } catch (_e) {}
+            sseSource = null;
+        }
+    }
+
+    function startSSEFallback() {
+        if (wsConnected || sseSource) return;
+        if (!window.EventSource) {
+            startPollingFallback();
+            return;
+        }
+
+        const source = new EventSource(apiUrl("/api/events"));
+        sseSource = source;
+
+        source.onopen = function () {
+            if (!wsConnected) {
+                setWebConnectionStatus("online", "Trực tuyến");
+                stopPollingFallback();
+            }
+        };
+
+        source.onmessage = function (event) {
+            if (wsConnected) return;
+            try {
+                const snapshot = JSON.parse(event.data);
+                setWebConnectionStatus("online", "Trực tuyến");
+                renderState(snapshot);
+            } catch (_e) {}
+        };
+
+        source.onerror = function () {
+            if (!wsConnected) {
+                setWebConnectionStatus("connecting");
+                startPollingFallback();
+            }
+        };
+    }
+
+    function flushPendingWsRequests(errReason) {
+        Object.keys(wsPendingReqs).forEach((reqId) => {
+            const item = wsPendingReqs[reqId];
+            clearTimeout(item.timer);
+            delete wsPendingReqs[reqId];
+            item.reject(new Error(errReason || "WS_CLOSED"));
         });
     }
-    document.addEventListener("keydown", function (evt) {
-        if (evt.key === "Escape" && els.loginModal && els.loginModal.classList.contains("open")) {
-            closeLoginModal();
+
+    function sendWsPing() {
+        if (!wsConnected || !wsSocket || wsSocket.readyState !== WebSocket.OPEN) return;
+        try {
+            wsSocket.send(
+                JSON.stringify({
+                    type: "ping",
+                    client_ts: performance.now(),
+                })
+            );
+        } catch (_e) {}
+    }
+
+    function connectWebSocket() {
+        if (!window.WebSocket) {
+            startSSEFallback();
+            return;
+        }
+        if (wsSocket && (wsSocket.readyState === WebSocket.OPEN || wsSocket.readyState === WebSocket.CONNECTING)) {
+            return;
+        }
+
+        if (!sseSource && !wsConnected) {
+            setWebConnectionStatus("connecting");
+        }
+
+        // Nếu sau 2s WebSocket chưa kịp thông qua mạng di động/proxy, tự bật song song SSE để không phải chờ
+        if (wsConnectFallbackTimer) clearTimeout(wsConnectFallbackTimer);
+        wsConnectFallbackTimer = setTimeout(() => {
+            if (!wsConnected) {
+                startSSEFallback();
+            }
+        }, 2000);
+
+        let sock;
+        try {
+            sock = new WebSocket(wsUrl("/api/ws"));
+        } catch (_err) {
+            startSSEFallback();
+            return;
+        }
+        wsSocket = sock;
+
+        sock.onopen = function () {
+            wsConnected = true;
+            wsBackoffMs = 1000;
+            if (wsConnectFallbackTimer) clearTimeout(wsConnectFallbackTimer);
+            stopSSEFallback();
+            stopPollingFallback();
+            setWebConnectionStatus("online", "Trực tuyến");
+            sendWsPing();
+            if (wsPingTimer) clearInterval(wsPingTimer);
+            wsPingTimer = setInterval(sendWsPing, 6000);
+        };
+
+        sock.onmessage = function (event) {
+            let msg;
+            try {
+                msg = JSON.parse(event.data);
+            } catch (_e) {
+                return;
+            }
+            if (!msg || typeof msg !== "object") return;
+
+            if (msg.type === "state" && msg.state) {
+                renderState(msg.state);
+            } else if (msg.type === "pong" && typeof msg.client_ts === "number") {
+                const rtt = Math.max(1, Math.round(performance.now() - msg.client_ts));
+                updateLatencyBadge(rtt);
+            } else if (msg.type === "cmd_ack" && msg.req_id) {
+                const pending = wsPendingReqs[msg.req_id];
+                if (pending) {
+                    clearTimeout(pending.timer);
+                    delete wsPendingReqs[msg.req_id];
+                    pending.resolve(msg);
+                }
+            }
+        };
+
+        sock.onerror = function () {
+            // Handled cleanly in onclose
+        };
+
+        sock.onclose = function () {
+            wsConnected = false;
+            wsSocket = null;
+            if (wsPingTimer) {
+                clearInterval(wsPingTimer);
+                wsPingTimer = null;
+            }
+            flushPendingWsRequests("WS_DISCONNECTED");
+            startSSEFallback();
+
+            if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
+            const waitMs = wsBackoffMs;
+            wsBackoffMs = Math.min(6000, Math.round(wsBackoffMs * 1.6));
+            wsReconnectTimer = setTimeout(connectWebSocket, waitMs);
+        };
+    }
+
+    // Tự động làm tươi kết nối ngay khi người dùng mở lại tab trình duyệt trên điện thoại / máy tính
+    document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible" && !runtimeCfg.demoMode) {
+            if (!wsConnected) {
+                connectWebSocket();
+                fetchStatusOnce();
+            } else {
+                sendWsPing();
+            }
         }
     });
+
+    // ==================================================
+    // EVENT LISTENERS
+    // ==================================================
+
+    if (els.btnLogin) els.btnLogin.addEventListener("click", openLoginModal);
+    if (els.btnBannerLogin) els.btnBannerLogin.addEventListener("click", openLoginModal);
+    if (els.btnLogout) els.btnLogout.addEventListener("click", handleLogout);
+    if (els.btnLoginClose) els.btnLoginClose.addEventListener("click", closeLoginModal);
+    if (els.btnLoginCancel) els.btnLoginCancel.addEventListener("click", closeLoginModal);
+
+    [els.loginModal, els.serverModal, els.resetModal].forEach((modalEl) => {
+        if (!modalEl) return;
+        modalEl.addEventListener("click", function (evt) {
+            if (evt.target === modalEl) closeModal(modalEl);
+        });
+    });
+
+    document.addEventListener("keydown", function (evt) {
+        if (evt.key === "Escape") {
+            [els.loginModal, els.serverModal, els.resetModal].forEach((m) => {
+                if (m && m.classList.contains("open")) closeModal(m);
+            });
+        }
+    });
+
     if (els.loginPassword && !SUPPORTS_CSS_PW_MASK) {
         els.loginPassword.type = "password";
     }
@@ -1039,6 +1836,7 @@
             }
         });
     }
+
     if (els.btnLoginSubmit) {
         els.btnLoginSubmit.addEventListener("click", handleLoginSubmit);
     }
@@ -1053,6 +1851,17 @@
         }
     });
 
+    // Smart Home Switches & Quick Buttons
+    if (els.btnConveyorToggle) {
+        els.btnConveyorToggle.addEventListener("click", function () {
+            const cur = runtimeCfg.demoMode
+                ? demoSim.running
+                : Boolean(latestState && latestState.conveyor && latestState.conveyor.running);
+            const effCur =
+                Date.now() < optimisticLocks.runningUntil ? optimisticLocks.runningVal : cur;
+            requestConveyorRunning(!effCur);
+        });
+    }
     if (els.btnConveyorStart) {
         els.btnConveyorStart.addEventListener("click", function () {
             requestConveyorRunning(true);
@@ -1061,6 +1870,19 @@
     if (els.btnConveyorStop) {
         els.btnConveyorStop.addEventListener("click", function () {
             requestConveyorRunning(false);
+        });
+    }
+
+    if (els.btnDetectionToggle) {
+        els.btnDetectionToggle.addEventListener("click", function () {
+            const srvDet =
+                latestState && typeof latestState.detection_enabled === "boolean"
+                    ? latestState.detection_enabled
+                    : true;
+            const cur = runtimeCfg.demoMode ? demoSim.detectionEnabled : srvDet;
+            const effCur =
+                Date.now() < optimisticLocks.detectionUntil ? optimisticLocks.detectionVal : cur;
+            requestDetectionEnabled(!effCur);
         });
     }
     if (els.btnDetectionStart) {
@@ -1083,126 +1905,90 @@
         }
     });
 
-    async function fetchStatusOnce() {
+    // Server Pairing Sheet (GitHub Pages / Remote Tunnel)
+    function saveServerBaseUrl(rawUrl) {
+        const cleaned = normalizeBaseUrl(rawUrl);
         try {
-            const res = await fetch(apiUrl("/api/status"), { cache: "no-store" });
-            if (!res.ok) throw new Error("HTTP " + res.status);
-            const data = await res.json();
-            setWebConnectionStatus("online");
-            renderState(data);
-        } catch (_err) {
-            setWebConnectionStatus("offline");
-        }
-    }
-
-    function startPollingFallback() {
-        if (pollIntervalId !== null) return;
-        pollIntervalId = setInterval(fetchStatusOnce, 1500);
-    }
-
-    function stopPollingFallback() {
-        if (pollIntervalId !== null) {
-            clearInterval(pollIntervalId);
-            pollIntervalId = null;
-        }
-    }
-
-    function connectSSE() {
-        if (!window.EventSource) {
-            startPollingFallback();
-            return;
-        }
-
-        setWebConnectionStatus("connecting");
-        const source = new EventSource(apiUrl("/api/events"));
-
-        source.onopen = function () {
-            setWebConnectionStatus("online");
-            stopPollingFallback();
-        };
-
-        source.onmessage = function (event) {
-            try {
-                const snapshot = JSON.parse(event.data);
-                setWebConnectionStatus("online");
-                renderState(snapshot);
-            } catch (_e) {
-                // ignore malformed chunk
+            if (cleaned) {
+                localStorage.setItem(STORAGE_API_KEY, cleaned);
+            } else {
+                localStorage.removeItem(STORAGE_API_KEY);
             }
-        };
-
-        source.onerror = function () {
-            setWebConnectionStatus("connecting");
-            startPollingFallback();
-        };
+        } catch (_e) {}
+        const cleanUrl = window.location.origin + window.location.pathname;
+        window.location.href = cleanUrl;
     }
 
     if (els.btnServerCfg && (runtimeCfg.isStaticHost || runtimeCfg.apiBase || runtimeCfg.demoMode)) {
         els.btnServerCfg.style.display = "";
-        els.btnServerCfg.textContent = runtimeCfg.apiBase ? "Đổi Server Pi" : "Kết nối Pi thật";
+        if (els.btnServerCfgLabel) {
+            els.btnServerCfgLabel.textContent = runtimeCfg.apiBase ? "Đổi trạm Pi" : "Kết nối Pi thật";
+        }
         els.btnServerCfg.addEventListener("click", function () {
-            const input = window.prompt(
-                "Nhập địa chỉ HTTPS của Raspberry Pi Web Server (ví dụ: https://xxxx.app.lhr.life hoặc https://xxxx.trycloudflare.com).\n\nĐể trống rồi bấm OK nếu muốn chạy Chế độ Mô phỏng (Demo) ngay trên GitHub Pages:",
-                runtimeCfg.apiBase
-            );
-            if (input === null) return;
-            const cleaned = normalizeBaseUrl(input);
-            try {
-                if (cleaned) {
-                    localStorage.setItem(STORAGE_API_KEY, cleaned);
-                } else {
-                    localStorage.removeItem(STORAGE_API_KEY);
-                }
-            } catch (_e) {}
-            const cleanUrl = window.location.origin + window.location.pathname;
-            window.location.href = cleanUrl;
+            if (els.serverUrlInput) {
+                els.serverUrlInput.value = runtimeCfg.apiBase || "";
+            }
+            openModal(els.serverModal, els.serverUrlInput);
+        });
+    }
+    if (els.btnServerClose) {
+        els.btnServerClose.addEventListener("click", function () {
+            closeModal(els.serverModal);
+        });
+    }
+    if (els.btnServerSave) {
+        els.btnServerSave.addEventListener("click", function () {
+            saveServerBaseUrl(els.serverUrlInput ? els.serverUrlInput.value : "");
+        });
+    }
+    if (els.btnServerDemo) {
+        els.btnServerDemo.addEventListener("click", function () {
+            saveServerBaseUrl("");
+        });
+    }
+    if (els.serverUrlInput) {
+        els.serverUrlInput.addEventListener("keydown", function (evt) {
+            if (evt.key === "Enter") {
+                evt.preventDefault();
+                saveServerBaseUrl(els.serverUrlInput.value);
+            }
         });
     }
 
-    els.btnReset.addEventListener("click", async function () {
-        if (!requireAuthOrPrompt()) return;
+    // Friendly Reset Modal
+    if (els.btnReset) {
+        els.btnReset.addEventListener("click", function () {
+            if (!requireAuthOrPrompt()) return;
+            openModal(els.resetModal, els.btnResetConfirm);
+        });
+    }
+    if (els.btnResetClose) {
+        els.btnResetClose.addEventListener("click", function () {
+            closeModal(els.resetModal);
+        });
+    }
+    if (els.btnResetCancel) {
+        els.btnResetCancel.addEventListener("click", function () {
+            closeModal(els.resetModal);
+        });
+    }
+    if (els.btnResetConfirm) {
+        els.btnResetConfirm.addEventListener("click", executeResetCounts);
+    }
 
-        if (!window.confirm("Bạn có chắc muốn đặt lại toàn bộ bộ đếm về 0?")) {
-            return;
-        }
+    // ==================================================
+    // BOOTSTRAP
+    // ==================================================
 
-        if (runtimeCfg.demoMode) {
-            demoSim.counts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
-            demoSim.cylCounts = { 1: 0, 2: 0, 3: 0 };
-            demoSim.lastRaw = null;
-            demoSim.recentEvents = [];
-            previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
-            renderState(buildDemoSnapshot());
-            showToast("✓ Đã đặt lại bộ đếm sản lượng về 0", false);
-            return;
-        }
-
-        try {
-            const res = await fetch(apiUrl("/api/reset"), {
-                method: "POST",
-                headers: buildAuthHeaders(),
-            });
-            const payload = await res.json();
-            if (res.status === 401) {
-                handleUnauthorizedResponse(payload.error);
-                return;
-            }
-            if (res.ok) {
-                previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
-                renderState(payload.state);
-                showToast("✓ Đã đặt lại bộ đếm sản lượng về 0", false);
-            }
-        } catch (_err) {
-            showToast("Không thể kết nối tới Server để đặt lại bộ đếm", true);
-        }
-    });
-
+    initTheme();
+    updateClockAndGreeting();
+    setInterval(updateClockAndGreeting, 15000);
     restoreAuthSession();
 
     if (runtimeCfg.demoMode) {
         startClientDemoSimulation();
     } else {
         fetchStatusOnce();
-        connectSSE();
+        connectWebSocket();
     }
 })();

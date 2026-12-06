@@ -724,6 +724,9 @@ static void system_stop_runtime(void)
     motor_pwm_ramp_enabled = false;
     xSemaphoreGive(motor_pwm_mutex);
 
+    /* Immediately notify Pi that system_running=false before gradual ramp-down */
+    usb_send_speed_telemetry();
+
     if (sensor_event_queue != NULL) {
         xQueueReset(sensor_event_queue);
         xEventGroupClearBits(system_event_group, SYSTEM_STOPPED_BIT);

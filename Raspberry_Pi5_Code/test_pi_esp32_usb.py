@@ -5,6 +5,7 @@ web_ctx = start_background_web_server(port=8080)
 esp32 = PiESP32Comm(
     on_cylinder_push=web_ctx["on_cylinder_push"],
     on_telemetry=web_ctx["on_telemetry"],
+    on_detection=web_ctx.get("on_detection"),
 )
 web_ctx["set_speed_handler"](esp32.send_speed)
 web_ctx["set_conveyor_handler"](esp32.send_running_state)
