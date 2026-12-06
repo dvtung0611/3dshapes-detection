@@ -35,8 +35,10 @@
 
     const STORAGE_API_KEY = "pi_dashboard_api_base";
     const STORAGE_TOKEN_KEY = "pi_dashboard_auth_token";
+    const STORAGE_AUTH_SESSION_KEY = "pi_dashboard_auth_session";
     const STORAGE_DEMO_USER_KEY = "pi_dashboard_demo_user";
     const STORAGE_THEME_KEY = "pi_dashboard_theme";
+    const AUTH_LOCAL_TTL_MS = 12 * 3600 * 1000;
 
     const SUPPORTS_CSS_PW_MASK =
         typeof window.CSS !== "undefined" &&
@@ -537,10 +539,57 @@
         closeModal(els.loginModal);
     }
 
+    function savePersistedAuth(token, username) {
+        const record = JSON.stringify({
+            token: token,
+            username: username || "Người vận hành",
+            expiresAt: Date.now() + AUTH_LOCAL_TTL_MS,
+        });
+        try {
+            localStorage.setItem(STORAGE_AUTH_SESSION_KEY, record);
+        } catch (_e) {}
+        try {
+            sessionStorage.setItem(STORAGE_TOKEN_KEY, token);
+        } catch (_e) {}
+    }
+
+    function loadPersistedAuth() {
+        try {
+            const raw = localStorage.getItem(STORAGE_AUTH_SESSION_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (
+                    parsed &&
+                    parsed.token &&
+                    parsed.token !== "demo-session" &&
+                    (!parsed.expiresAt || parsed.expiresAt > Date.now())
+                ) {
+                    return {
+                        token: String(parsed.token),
+                        username: String(parsed.username || "Người vận hành"),
+                    };
+                }
+            }
+        } catch (_e) {}
+
+        try {
+            const legacyTok = sessionStorage.getItem(STORAGE_TOKEN_KEY) || "";
+            if (legacyTok && legacyTok !== "demo-session") {
+                return { token: legacyTok, username: "Người vận hành" };
+            }
+        } catch (_e) {}
+
+        return null;
+    }
+
     function setLoggedOutState() {
         authState.authenticated = false;
         authState.username = null;
         authState.token = "";
+        try {
+            localStorage.removeItem(STORAGE_AUTH_SESSION_KEY);
+            localStorage.removeItem(STORAGE_DEMO_USER_KEY);
+        } catch (_e) {}
         try {
             sessionStorage.removeItem(STORAGE_TOKEN_KEY);
             sessionStorage.removeItem(STORAGE_DEMO_USER_KEY);
@@ -552,61 +601,73 @@
         setLoggedOutState();
         openLoginModal();
         showToast(
-            errMsg || "Vui lòng đăng nhập tài khoản vận hành để điều khiển thiết bị",
+            errMsg || "Phiên đăng nhập đã hết hạn — Vui lòng đăng nhập lại",
             true
         );
     }
 
     function requireAuthOrPrompt() {
-        if (authState.authenticated) return true;
+        if (authState.authenticated && authState.token) return true;
         openLoginModal();
         showToast("Hãy đăng nhập để mở khóa công tắc điều khiển", false);
         return false;
     }
 
     async function restoreAuthSession() {
-        applyAuthUI();
-
         if (runtimeCfg.demoMode) {
             let savedUser = "";
             try {
-                savedUser = sessionStorage.getItem(STORAGE_DEMO_USER_KEY) || "";
+                savedUser =
+                    localStorage.getItem(STORAGE_DEMO_USER_KEY) ||
+                    sessionStorage.getItem(STORAGE_DEMO_USER_KEY) ||
+                    "";
             } catch (_e) {}
             if (savedUser) {
                 authState.authenticated = true;
                 authState.username = savedUser;
                 authState.token = "demo-session";
-                applyAuthUI();
             }
+            applyAuthUI();
             return;
         }
 
-        let savedToken = "";
-        try {
-            savedToken = sessionStorage.getItem(STORAGE_TOKEN_KEY) || "";
-        } catch (_e) {}
-        if (!savedToken) return;
+        const saved = loadPersistedAuth();
+        if (!saved || !saved.token) {
+            applyAuthUI();
+            return;
+        }
+
+        // Khôi phục tức thì ngay khi tải lại trang (0ms) để người dùng thao tác ngay không bị hỏi lại
+        authState.authenticated = true;
+        authState.username = saved.username;
+        authState.token = saved.token;
+        applyAuthUI();
 
         try {
-            const res = await fetch(
-                apiUrl("/api/auth/me?token=" + encodeURIComponent(savedToken)),
-                { cache: "no-store" }
-            );
-            if (!res.ok) {
+            // Luôn gửi kèm Authorization: Bearer để tương thích 100% với cả server.py bản cũ lẫn bản mới trên Pi
+            const res = await fetch(apiUrl("/api/auth/me"), {
+                cache: "no-store",
+                headers: { Authorization: "Bearer " + saved.token },
+            });
+            if (res.status === 401) {
                 setLoggedOutState();
+                return;
+            }
+            if (!res.ok) {
                 return;
             }
             const data = await res.json();
             if (data && data.authenticated && data.user) {
                 authState.authenticated = true;
-                authState.username = data.user.username || "Người vận hành";
-                authState.token = savedToken;
+                authState.username = data.user.username || saved.username;
+                authState.token = saved.token;
+                savePersistedAuth(authState.token, authState.username);
                 applyAuthUI();
-            } else {
+            } else if (data && data.authenticated === false) {
                 setLoggedOutState();
             }
         } catch (_err) {
-            // Keep locked until server is reachable
+            // Mạng chập chờn lúc vừa F5 -> giữ nguyên phiên đăng nhập hiện có, không tự ý đăng xuất
         }
     }
 
@@ -623,6 +684,7 @@
             authState.username = demoLabel;
             authState.token = "demo-session";
             try {
+                localStorage.setItem(STORAGE_DEMO_USER_KEY, demoLabel);
                 sessionStorage.setItem(STORAGE_DEMO_USER_KEY, demoLabel);
             } catch (_e) {}
             if (els.loginPassword) els.loginPassword.value = "";
@@ -646,15 +708,9 @@
         }
 
         try {
-            // Dùng text/plain khi gọi qua Tunnel khác tên miền để bỏ hoàn toàn bước chờ CORS OPTIONS
-            const isCrossOrigin = Boolean(runtimeCfg.apiBase);
             const res = await fetch(apiUrl("/api/login"), {
                 method: "POST",
-                headers: {
-                    "Content-Type": isCrossOrigin
-                        ? "text/plain;charset=UTF-8"
-                        : "application/json",
-                },
+                headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ username: username, password: password }),
             });
             let data = {};
@@ -679,9 +735,7 @@
             authState.authenticated = true;
             authState.username = (data.user && data.user.username) || username;
             authState.token = data.token || "";
-            try {
-                sessionStorage.setItem(STORAGE_TOKEN_KEY, authState.token);
-            } catch (_e) {}
+            savePersistedAuth(authState.token, authState.username);
             if (els.loginPassword) els.loginPassword.value = "";
             applyAuthUI();
             closeLoginModal();
@@ -707,7 +761,10 @@
             try {
                 await fetch(apiUrl("/api/logout"), {
                     method: "POST",
-                    headers: { "Content-Type": "text/plain;charset=UTF-8" },
+                    headers: {
+                        "Content-Type": "application/json",
+                        Authorization: "Bearer " + currentToken,
+                    },
                     body: JSON.stringify({ token: currentToken }),
                 });
             } catch (_err) {}
@@ -1370,16 +1427,31 @@
 
     async function sendCommandOverHTTP(endpoint, payload) {
         const isCrossOrigin = Boolean(runtimeCfg.apiBase);
+        const serverSupportsBodyToken = Boolean(latestState && latestState.vision);
         const bodyObj = Object.assign({}, payload || {}, { token: authState.token });
-        const headers = isCrossOrigin
+
+        // Nếu Pi đang chạy server.py mới, gửi text/plain để bỏ bước chờ CORS OPTIONS;
+        // Nếu Pi đang chạy server.py bản cũ (chưa có trường vision), gửi chuẩn Authorization: Bearer để không bị lỗi 401!
+        const useFastSimplePost = isCrossOrigin && serverSupportsBodyToken;
+        const headers = useFastSimplePost
             ? { "Content-Type": "text/plain;charset=UTF-8" }
             : buildAuthHeaders({ "Content-Type": "application/json" });
 
-        const res = await fetch(apiUrl(endpoint), {
+        let res = await fetch(apiUrl(endpoint), {
             method: "POST",
             headers: headers,
             body: JSON.stringify(bodyObj),
         });
+
+        // Dự phòng an toàn: nếu gửi nhanh mà gặp 401 do khác phiên bản server, thử lại ngay bằng Bearer Header chuẩn
+        if (res.status === 401 && useFastSimplePost && authState.token) {
+            res = await fetch(apiUrl(endpoint), {
+                method: "POST",
+                headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify(payload || {}),
+            });
+        }
+
         let data = {};
         try {
             data = await res.json();
@@ -1776,6 +1848,10 @@
             flushPendingWsRequests("WS_DISCONNECTED");
             startSSEFallback();
 
+            // Nếu Pi đang chạy server.py bản cũ chưa hỗ trợ /api/ws (chưa có trường vision), giữ nguyên kênh SSE mượt mà
+            if (latestState && !latestState.vision) {
+                return;
+            }
             if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
             const waitMs = wsBackoffMs;
             wsBackoffMs = Math.min(6000, Math.round(wsBackoffMs * 1.6));

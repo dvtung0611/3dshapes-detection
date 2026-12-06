@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -234,18 +235,20 @@ asset_cache = StaticAssetCache()
 # ==================================================
 
 class AuthManager:
-    """Quản lý đăng nhập tài khoản/mật khẩu từ file local trên Pi (Thread-safe)."""
+    """Quản lý đăng nhập từ file local trên Pi với Token chữ ký HMAC bền vững (giữ phiên ngay cả khi khởi động lại Pi script)."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._users = {}
         self._sessions = {}
+        self._revoked_tokens = {}
         self._failed_attempts = {}
         self._override_user = None
         self._override_pass = None
         self._custom_auth_file = Path(ENV_AUTH_FILE).expanduser() if ENV_AUTH_FILE else None
         self._watched_sig = None
         self._loaded_sources = []
+        self._host_tag = socket.gethostname()
         self.reload_users()
 
     def _hash_password(self, password, salt):
@@ -269,7 +272,11 @@ class AuthManager:
         pw_clean = self._strip_optional_quotes(password)
         if not pw_clean:
             return False
-        salt = secrets.token_bytes(16)
+        # Salt cố định theo máy + tên tài khoản để chữ ký HMAC vẫn hợp lệ khi khởi động lại server Python,
+        # nhưng lập tức vô hiệu hóa token cũ nếu người dùng đổi mật khẩu trong file tai_khoan_web.txt
+        salt = hashlib.sha256(
+            f"pi3d-auth-v2:{self._host_tag}:{uname}".encode("utf-8")
+        ).digest()[:16]
         pw_hash = self._hash_password(pw_clean, salt)
         self._users[uname] = {
             "username": uname,
@@ -449,6 +456,13 @@ class AuthManager:
         for tok in expired_tokens:
             self._sessions.pop(tok, None)
 
+        expired_revoked = [
+            tok for tok, exp_at in self._revoked_tokens.items()
+            if exp_at <= now
+        ]
+        for tok in expired_revoked:
+            self._revoked_tokens.pop(tok, None)
+
         stale_ips = []
         for ip, timestamps in self._failed_attempts.items():
             while timestamps and (now - timestamps[0]) > LOGIN_WINDOW_SECONDS:
@@ -457,6 +471,57 @@ class AuthManager:
                 stale_ips.append(ip)
         for ip in stale_ips:
             self._failed_attempts.pop(ip, None)
+
+    def _issue_signed_token_unlocked(self, user_rec, now):
+        exp_ts = int(now + SESSION_TTL_SECONDS)
+        claims = {
+            "u": user_rec["username"],
+            "r": user_rec["role"],
+            "exp": exp_ts,
+            "n": secrets.token_hex(6),
+        }
+        claims_raw = json.dumps(claims, separators=(",", ":")).encode("utf-8")
+        body_b64 = base64.urlsafe_b64encode(claims_raw).decode("ascii").rstrip("=")
+        sig_bytes = hmac.new(
+            user_rec["pw_hash"],
+            body_b64.encode("ascii"),
+            hashlib.sha256,
+        ).digest()
+        sig_b64 = base64.urlsafe_b64encode(sig_bytes).decode("ascii").rstrip("=")
+        return f"{body_b64}.{sig_b64}", exp_ts
+
+    def _verify_signed_token_unlocked(self, tok, now):
+        if "." not in tok or tok in self._revoked_tokens:
+            return None
+        body_b64, sig_b64 = tok.split(".", 1)
+        if not body_b64 or not sig_b64:
+            return None
+        try:
+            pad = "=" * ((4 - (len(body_b64) % 4)) % 4)
+            claims = json.loads(base64.urlsafe_b64decode((body_b64 + pad).encode("ascii")).decode("utf-8"))
+        except Exception:
+            return None
+        if not isinstance(claims, dict):
+            return None
+        exp_ts = float(claims.get("exp") or 0)
+        if exp_ts <= now:
+            return None
+        uname = str(claims.get("u") or "")
+        user_rec = self._users.get(uname)
+        if user_rec is None:
+            return None
+        expected_sig = hmac.new(
+            user_rec["pw_hash"],
+            body_b64.encode("ascii"),
+            hashlib.sha256,
+        ).digest()
+        expected_b64 = base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=")
+        if not hmac.compare_digest(sig_b64, expected_b64):
+            return None
+        return {
+            "username": user_rec["username"],
+            "role": user_rec["role"],
+        }
 
     def authenticate(self, username, password, client_ip="unknown"):
         uname = str(username or "").strip()
@@ -500,14 +565,14 @@ class AuthManager:
                 )
 
             self._failed_attempts.pop(client_ip, None)
-            token = secrets.token_urlsafe(32)
+            token, exp_ts = self._issue_signed_token_unlocked(user_rec, now)
             session_user = {
                 "username": user_rec["username"],
                 "role": user_rec["role"],
             }
             self._sessions[token] = {
                 "user": session_user,
-                "expires_at": now + SESSION_TTL_SECONDS,
+                "expires_at": exp_ts,
             }
 
             return (
@@ -526,6 +591,12 @@ class AuthManager:
             return None
         now = time.time()
         with self._lock:
+            if tok in self._revoked_tokens:
+                return None
+            self._refresh_if_changed_unlocked()
+            signed_user = self._verify_signed_token_unlocked(tok, now)
+            if signed_user is not None:
+                return signed_user
             sess = self._sessions.get(tok)
             if sess is None:
                 return None
@@ -540,6 +611,7 @@ class AuthManager:
             return
         with self._lock:
             self._sessions.pop(tok, None)
+            self._revoked_tokens[tok] = time.time() + SESSION_TTL_SECONDS
 
 
 # ==================================================
@@ -1098,9 +1170,10 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                 return body_tok
         if "?" in self.path:
             query_part = self.path.split("?", 1)[1]
-            for pair in query_part.split("&"):
-                if pair.startswith("token="):
-                    return pair[6:].strip()
+            parsed_qs = urllib.parse.parse_qs(query_part)
+            tok_list = parsed_qs.get("token")
+            if tok_list and tok_list[0].strip():
+                return tok_list[0].strip()
         return ""
 
     def _require_auth(self, payload=None):
