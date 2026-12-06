@@ -18,7 +18,7 @@ except ImportError:
 
 BAUDRATE = 115200
 
-CONFIRM_TIME = 0.35      # Object stable for 0.35 s -> faster confirmation while filtering noise
+CONFIRM_TIME = 0.35      # Object stable for 0.35 s -> fast confirmation while filtering single-frame noise
 LOST_TIMEOUT = 0.20      # Object absent for 0.20 s => new object allowed
 
 CLASS_NAMES = {
@@ -66,35 +66,44 @@ def speed_level_from_pwm(pwm_percent):
     pct = float(pwm_percent)
     if pct <= 0.5:
         return "stopped"
-    # Chọn mức gần nhất trong 3 mức 50%, 65%, 80%
     closest = min(SPEED_PRESETS.items(), key=lambda kv: abs(pct - kv[1]))
     return closest[0]
 
 
 # ==================================================
-# USB PORT DETECTION
+# USB PORT DETECTION (PRIORITIZE ESPRESSIF USB OTG)
 # ==================================================
 
 def find_esp32_port():
-
+    """
+    Ưu tiên nhận diện đúng cổng Native USB OTG của ESP32-S3 (Espressif VID 0x303A),
+    sau đó mới fallback sang ttyACM / ttyUSB tổng quát.
+    """
     if list_ports is None:
         return None
 
-    ports = list_ports.comports()
+    try:
+        ports = list(list_ports.comports())
+    except Exception:
+        return None
 
+    # 1. Ưu tiên cao nhất: Espressif Native USB VID (0x303A) trên cổng ttyACM / COM
     for port in ports:
-        # ESP32-S3 native USB CDC commonly appears as ttyACM on Raspberry Pi
-        if "ttyACM" in port.device:
+        if getattr(port, "vid", None) == 0x303A and "ttyACM" in str(port.device):
             return port.device
 
-    # Fallback: ttyUSB (some boards use USB-UART bridge)
-    for port in ports:
-        if "ttyUSB" in port.device:
-            return port.device
-
-    # Fallback for Windows/macOS testing (Espressif USB VID 0x303A)
     for port in ports:
         if getattr(port, "vid", None) == 0x303A:
+            return port.device
+
+    # 2. Fallback trên Linux Raspberry Pi: cổng CDC ACM (/dev/ttyACM*)
+    for port in ports:
+        if "ttyACM" in str(port.device):
+            return port.device
+
+    # 3. Fallback cho bo dùng chip cầu USB-UART (/dev/ttyUSB*)
+    for port in ports:
+        if "ttyUSB" in str(port.device):
             return port.device
 
     return None
@@ -149,7 +158,7 @@ def parse_cylinder_feedback(line):
 
 
 # ==================================================
-# PI <-> ESP32 COMMUNICATION (USB OR VIRTUAL MODE)
+# PI <-> ESP32 COMMUNICATION (USB HOTPLUG + VIRTUAL)
 # ==================================================
 
 class PiESP32Comm:
@@ -160,58 +169,32 @@ class PiESP32Comm:
         on_cylinder_push=None,
         on_telemetry=None,
         on_detection=None,
+        on_connection_change=None,
         allow_virtual=True,
     ):
         self.on_cylinder_push = on_cylinder_push
         self.on_telemetry = on_telemetry
         self.on_detection = on_detection
-
-        if port is None:
-            port = find_esp32_port()
-
-        self.virtual_mode = False
-        self.ser = None
-        self.port = port
-
-        if port is None or serial is None:
-            if not allow_virtual:
-                raise RuntimeError(
-                    "ESP32 USB serial port not found. "
-                    "Check USB cable and ESP32 port."
-                )
-            self.virtual_mode = True
-            self.port = "VIRTUAL_ESP32"
-        else:
-            try:
-                self.ser = serial.Serial(
-                    port=self.port,
-                    baudrate=BAUDRATE,
-                    timeout=0.02,
-                    write_timeout=0.3,
-                )
-                # Short settle time for ESP32 USB CDC without blocking startup too long
-                time.sleep(0.5)
-                try:
-                    self.ser.reset_input_buffer()
-                except Exception:
-                    pass
-            except Exception as err:
-                if not allow_virtual:
-                    raise
-                print(f"[WARN] Could not open {self.port} ({err}). Falling back to Virtual ESP32.")
-                self.virtual_mode = True
-                self.port = "VIRTUAL_ESP32"
+        self.on_connection_change = on_connection_change
+        self.allow_virtual = allow_virtual
+        self._fixed_port = port
 
         self.tx_lock = threading.Lock()
         self.state_lock = threading.RLock()
         self.virtual_wake_event = threading.Event()
 
-        # Detection state
+        self.ser = None
+        self.port = None
+        self.virtual_mode = False
+        self._ever_had_hardware = False
+
+        # Detection state (hoạt động độc lập kể cả khi băng tải đang dừng!)
         self.detection_enabled = True
         self.candidate_class = None
         self.candidate_start = None
         self.object_confirmed = False
         self.sent_class = None
+        self.dispatched_to_belt = False
         self.lost_start = None
         self._last_metrics_push = 0.0
         self._last_vision_stage = "idle"
@@ -225,33 +208,97 @@ class PiESP32Comm:
         self.cylinder_to_class = dict(FIXED_CYLINDER_TO_CLASS)
 
         # Default preset: Medium (65% PWM)
-        self.conveyor_speed = float(SPEED_PRESETS["medium"]) if self.virtual_mode else 0.0
+        self.conveyor_speed = 0.0
         self.target_speed = SPEED_PRESETS["medium"]
         self.speed_level = "medium"
-        self.system_mode = "automatic" if self.virtual_mode else "stopped"
-        self.system_running = True if self.virtual_mode else False
+        self.system_mode = "stopped"
+        self.system_running = False
         self._last_logged_mode = None
         self._last_logged_target = None
 
         self.running = True
 
-        if self.virtual_mode:
-            print(
-                "[VIRTUAL ESP32] Không cắm ESP32 -> Tự động bật chế độ Giả lập ESP32 "
-                "(Test Camera & Web tại nhà)."
-            )
-            self.rx_thread = threading.Thread(
-                target=self._virtual_telemetry_loop,
-                daemon=True,
-            )
+        detected_port = port if port is not None else find_esp32_port()
+        if detected_port is not None and serial is not None and self._open_serial_port(detected_port):
+            self.virtual_mode = False
+            self._ever_had_hardware = True
+            print(f"[USB] Connected to ESP32-S3 on {self.port}")
         else:
-            print(f"[USB] Connected to ESP32 on {self.port}")
-            self.rx_thread = threading.Thread(
-                target=self._receive_loop,
-                daemon=True,
+            if not allow_virtual:
+                raise RuntimeError(
+                    "ESP32 USB serial port not found. Check USB OTG cable and ESP32 port."
+                )
+            self.virtual_mode = True
+            self.port = "VIRTUAL_ESP32"
+            self.conveyor_speed = float(SPEED_PRESETS["medium"])
+            self.system_mode = "automatic"
+            self.system_running = True
+            print(
+                "[VIRTUAL ESP32] Chưa cắm ESP32 -> Bật chế độ Giả lập ESP32 "
+                "(Tự động chuyển sang mạch thật ngay khi bạn cắm cáp USB OTG!)."
             )
 
-        self.rx_thread.start()
+        # Luồng quản lý hợp nhất: đọc USB thật + tự động kết nối lại / cắm nóng (Hot-plug) + mô phỏng khi chưa cắm mạch
+        self.comm_thread = threading.Thread(
+            target=self._comm_manager_loop,
+            daemon=True,
+        )
+        self.comm_thread.start()
+
+    # --------------------------------------------------
+    # SERIAL OPEN / CLOSE & HOTPLUG HELPERS
+    # --------------------------------------------------
+
+    def _open_serial_port(self, port_name):
+        if serial is None or not port_name:
+            return False
+        try:
+            ser = serial.Serial(
+                port=port_name,
+                baudrate=BAUDRATE,
+                timeout=0.03,
+                write_timeout=0.3,
+                rtscts=False,
+                dsrdtr=False,
+            )
+            # Báo cờ DTR=True để TinyUSB CDC-ACM trên ESP32-S3 nhận biết Host đã mở kênh truyền
+            try:
+                ser.dtr = True
+            except Exception:
+                pass
+            time.sleep(0.35)
+            try:
+                ser.reset_input_buffer()
+            except Exception:
+                pass
+
+            with self.tx_lock:
+                self.ser = ser
+                self.port = port_name
+
+            # Yêu cầu ESP32 gửi ngay bản tin trạng thái thực tế và đồng bộ mức tốc độ đã chọn
+            self._send_json_command({"event": "get_status"})
+            return True
+        except Exception as err:
+            print(f"[USB WARN] Không thể mở cổng {port_name}: {err}")
+            return False
+
+    def _close_serial_port(self):
+        with self.tx_lock:
+            ser = self.ser
+            self.ser = None
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+
+    def _notify_connection(self, connected, virtual=False):
+        if self.on_connection_change is not None:
+            try:
+                self.on_connection_change(bool(connected), virtual=bool(virtual))
+            except Exception as err:
+                print(f"[CALLBACK ERROR] on_connection_change: {err}")
 
     # --------------------------------------------------
     # DETECTION EVENT CALLBACK HELPER
@@ -264,12 +311,16 @@ class PiESP32Comm:
         confidence=None,
         fps=None,
         inference_ms=None,
+        conveyor_running=None,
     ):
         self._last_vision_stage = stage
         if self.on_detection is None:
             return
         shape_name = CLASS_NAMES.get(class_id) if class_id in CLASS_NAMES else None
         target_cyl = (class_id + 1) if class_id in CLASS_NAMES else None
+        if conveyor_running is None:
+            with self.state_lock:
+                conveyor_running = bool(self.system_running)
         payload = {
             "stage": stage,
             "class_id": class_id,
@@ -278,6 +329,7 @@ class PiESP32Comm:
             "confidence": round(float(confidence), 3) if confidence is not None else None,
             "fps": round(float(fps), 1) if fps is not None else None,
             "inference_ms": round(float(inference_ms), 1) if inference_ms is not None else None,
+            "conveyor_running": bool(conveyor_running),
             "timestamp": time.time(),
         }
         try:
@@ -286,46 +338,125 @@ class PiESP32Comm:
             print(f"[CALLBACK ERROR] on_detection: {callback_err}")
 
     # --------------------------------------------------
-    # VIRTUAL ESP32 LOOP (FOR HOME TESTING WITHOUT ESP32)
+    # UNIFIED USB + HOTPLUG + VIRTUAL MANAGER LOOP
     # --------------------------------------------------
 
-    def _virtual_telemetry_loop(self):
-        """Mô phỏng mượt tốc độ băng tải & gửi telemetry tức thì khi có thay đổi."""
+    def _comm_manager_loop(self):
+        last_hotplug_scan = 0.0
+
         while self.running:
-            with self.state_lock:
-                configured_target = int(self.target_speed)
-                effective_target = float(configured_target) if self.system_running else 0.0
-                current = self.conveyor_speed
+            # Chế độ 1: Đang ở chế độ Giả lập (chưa từng cắm ESP32 thật)
+            if self.virtual_mode:
+                now_mono = time.monotonic()
+                # Cứ mỗi 2 giây quét xem người dùng có vừa cắm cáp USB ESP32-S3 thật vào Pi không
+                if serial is not None and (now_mono - last_hotplug_scan) >= 2.0:
+                    last_hotplug_scan = now_mono
+                    candidate_port = self._fixed_port or find_esp32_port()
+                    if candidate_port and self._open_serial_port(candidate_port):
+                        with self.state_lock:
+                            self.virtual_mode = False
+                            self._ever_had_hardware = True
+                            self.conveyor_speed = 0.0
+                            self.system_running = False
+                            self.system_mode = "stopped"
+                            lvl = self.speed_level
+                        print(f"[USB HOTPLUG] Phát hiện ESP32-S3 tại {candidate_port} -> Chuyển sang điều khiển phần cứng thật!")
+                        self._notify_connection(True, virtual=False)
+                        self.send_speed_level(lvl)
+                        continue
 
-                step = 5.0
-                if abs(effective_target - current) <= step:
-                    current = effective_target
-                elif current < effective_target:
-                    current += step
+                self._step_virtual_telemetry()
+                continue
+
+            # Chế độ 2: Đang làm việc với phần cứng ESP32-S3 thật (có tự động kết nối lại nếu lỏng cáp/nhiễu điện)
+            if self.ser is None:
+                candidate_port = self._fixed_port or find_esp32_port()
+                if candidate_port and self._open_serial_port(candidate_port):
+                    with self.state_lock:
+                        lvl = self.speed_level
+                    print(f"[USB RECONNECT] Đã kết nối lại ESP32-S3 tại {candidate_port}!")
+                    self._notify_connection(True, virtual=False)
+                    self.send_speed_level(lvl)
                 else:
-                    current -= step
+                    time.sleep(1.0)
+                continue
 
-                self.conveyor_speed = round(current, 1)
-                running = self.system_running
-                mode = "automatic" if running else "stopped"
-                is_ramping = abs(effective_target - current) > 0.05
+            # Đọc dữ liệu phản hồi từ ESP32-S3 qua USB OTG
+            try:
+                line = self.ser.readline()
+                if not line:
+                    continue
 
-            self._handle_telemetry({
-                "speed": current,
-                "target_speed": configured_target,
-                "mode": mode,
-                "running": running,
-            })
+                response = line.decode("utf-8", errors="ignore").strip()
+                if not response:
+                    continue
 
-            wait_sec = 0.10 if is_ramping else 0.40
-            self.virtual_wake_event.wait(timeout=wait_sec)
-            self.virtual_wake_event.clear()
+                if response.startswith("ACK:"):
+                    print(f"[ACK] {response[4:]}")
+                    continue
+
+                cyl_parsed = parse_cylinder_feedback(response)
+                if cyl_parsed is not None:
+                    self._handle_cylinder_feedback(cyl_parsed)
+                    continue
+
+                try:
+                    data = json.loads(response)
+                    if isinstance(data, dict) and data.get("event") == "telemetry":
+                        self._handle_telemetry(data)
+                    else:
+                        print(f"[ESP32 RX] {data}")
+                except json.JSONDecodeError:
+                    print(f"[ESP32 RX] {response}")
+
+            except Exception as error:
+                if not self.running:
+                    break
+                print(f"[USB DISCONNECTED] Mất kết nối tạm thời với ESP32 ({error}). Đang chờ kết nối lại...")
+                self._close_serial_port()
+                with self.state_lock:
+                    self.conveyor_speed = 0.0
+                    self.system_running = False
+                    self.system_mode = "stopped"
+                    self.dispatched_to_belt = False
+                self._notify_connection(False, virtual=False)
+                time.sleep(0.8)
+
+    def _step_virtual_telemetry(self):
+        with self.state_lock:
+            configured_target = int(self.target_speed)
+            effective_target = float(configured_target) if self.system_running else 0.0
+            current = self.conveyor_speed
+
+            step = 5.0
+            if abs(effective_target - current) <= step:
+                current = effective_target
+            elif current < effective_target:
+                current += step
+            else:
+                current -= step
+
+            self.conveyor_speed = round(current, 1)
+            running = self.system_running
+            mode = "automatic" if running else "stopped"
+            is_ramping = abs(effective_target - current) > 0.05
+
+        self._handle_telemetry({
+            "speed": current,
+            "target_speed": configured_target,
+            "mode": mode,
+            "running": running,
+        })
+
+        wait_sec = 0.10 if is_ramping else 0.40
+        self.virtual_wake_event.wait(timeout=wait_sec)
+        self.virtual_wake_event.clear()
 
     def _simulate_virtual_push(self, class_id):
-        """Mô phỏng xilanh đẩy vật sau khi Camera xác nhận vật thể (chế độ không ESP32)."""
+        """Mô phỏng xilanh đẩy vật sau khi Camera xác nhận vật thể (chỉ khi băng tải đang chạy ở chế độ Virtual)."""
         time.sleep(VIRTUAL_PUSH_DELAY_SEC)
         with self.state_lock:
-            can_push = self.running and self.system_running
+            can_push = self.running and self.virtual_mode and self.system_running
         if not can_push:
             return
         cyl_num = class_id + 1
@@ -344,28 +475,36 @@ class PiESP32Comm:
     # --------------------------------------------------
 
     def _send_json_command(self, payload):
-
-        if self.virtual_mode or self.ser is None:
+        if self.virtual_mode:
             return True
 
-        message = json.dumps(
-            payload,
-            separators=(",", ":")
-        ) + "\n"
+        message = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
 
-        try:
-            with self.tx_lock:
-                self.ser.write(message.encode("utf-8"))
-                self.ser.flush()
-            return True
-        except Exception as error:
-            print(f"[USB TX ERROR] {error}")
-            return False
+        with self.tx_lock:
+            ser = self.ser
+            if ser is None:
+                return False
+            try:
+                ser.write(message)
+                ser.flush()
+                return True
+            except Exception as error:
+                print(f"[USB TX ERROR] {error}")
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                self.ser = None
+
+        self._notify_connection(False, virtual=False)
+        return False
 
     def _send_json_command_async(self, payload, log_msg=None):
-        """Gửi lệnh USB trên luồng riêng nếu cần phản hồi API tức thì không chờ I/O."""
-        if self.virtual_mode or self.ser is None:
+        """Gửi lệnh USB trên luồng riêng để phản hồi API tức thì không chờ I/O."""
+        if self.virtual_mode:
             return True
+        if self.ser is None:
+            return False
 
         def _worker():
             if self._send_json_command(payload) and log_msg:
@@ -379,18 +518,16 @@ class PiESP32Comm:
     # --------------------------------------------------
 
     def send_object(self, class_id):
-
         if class_id not in CLASS_NAMES:
             print(f"[ERROR] Invalid class ID: {class_id}")
             return False
 
         with self.state_lock:
-            if not self.detection_enabled:
+            if not self.detection_enabled or not self.system_running:
                 return False
-            if not self.system_running:
-                return False
+            is_virtual = self.virtual_mode
 
-        if self.virtual_mode:
+        if is_virtual:
             print(
                 f"[VIRTUAL TX] {CLASS_NAMES[class_id]} "
                 f"| class_id={class_id} -> Giả lập Xilanh {class_id + 1} đẩy vật"
@@ -416,6 +553,25 @@ class PiESP32Comm:
 
         return False
 
+    def _dispatch_confirmed_waiting_object_if_any(self):
+        """Nếu có vật vừa được Camera nhận diện lúc băng tải dừng và vẫn đang nằm dưới Camera khi băng tải chạy, gửi xuống ESP32 ngay."""
+        waiting_cid = None
+        with self.state_lock:
+            if (
+                self.detection_enabled
+                and self.system_running
+                and self.object_confirmed
+                and not self.dispatched_to_belt
+                and self.sent_class in CLASS_NAMES
+            ):
+                waiting_cid = self.sent_class
+                self.dispatched_to_belt = True
+
+        if waiting_cid is not None:
+            if not self.send_object(waiting_cid):
+                with self.state_lock:
+                    self.dispatched_to_belt = False
+
     def send_speed_level(self, level):
         """
         Chỉnh tốc độ băng tải theo 3 mức:
@@ -433,8 +589,9 @@ class PiESP32Comm:
         with self.state_lock:
             self.speed_level = lvl
             self.target_speed = pwm_val
+            is_virtual = self.virtual_mode
 
-        if self.virtual_mode:
+        if is_virtual:
             self.virtual_wake_event.set()
             print(
                 f"[VIRTUAL SPEED] Level={lvl.upper()} "
@@ -465,48 +622,50 @@ class PiESP32Comm:
         return self.send_speed_level(lvl)
 
     def send_running_state(self, running):
-        """Gửi lệnh chạy/dừng băng tải từ xa xuống ESP32 (hoặc chế độ giả lập) không gây trễ HTTP."""
+        """
+        Gửi lệnh chạy/dừng băng tải xuống ESP32.
+        LƯU Ý QUAN TRỌNG: Dừng băng tải KHÔNG tắt hay xóa trạng thái nhận diện Camera AI!
+        """
         run_bool = bool(running)
-        emit_idle = False
 
         with self.state_lock:
+            if not self.virtual_mode and self.ser is None:
+                print("[USB WARN] Không thể chạy/dừng băng tải vì ESP32 chưa kết nối USB.")
+                return False
             self.system_running = run_bool
             self.system_mode = "automatic" if run_bool else "stopped"
             if not run_bool:
-                if (
-                    self.candidate_class is not None
-                    or self.object_confirmed
-                    or self._last_vision_stage not in ("idle", "paused")
-                ):
-                    emit_idle = True
-                self._reset_detection_unlocked()
+                self.dispatched_to_belt = False
+            is_virtual = self.virtual_mode
 
-        if emit_idle:
-            self._emit_detection("idle" if self.detection_enabled else "paused")
-
-        if self.virtual_mode:
+        if is_virtual:
             self.virtual_wake_event.set()
             print(f"[VIRTUAL STATE] Conveyor running = {run_bool}")
+            if run_bool:
+                self._dispatch_confirmed_waiting_object_if_any()
             return True
 
         payload = {
             "event": "set_state",
             "running": run_bool,
         }
-        return self._send_json_command_async(
-            payload,
-            log_msg=f"[TX] Set conveyor running = {run_bool}",
-        )
+        ok = self._send_json_command(payload)
+        if ok:
+            print(f"[TX] Set conveyor running = {run_bool}")
+            if run_bool:
+                self._dispatch_confirmed_waiting_object_if_any()
+        return ok
 
     def set_detection_enabled(self, enabled):
-        """Bật / dừng nhận diện AI mà không ảnh hưởng tới trạng thái chạy của băng tải."""
+        """Bật / dừng nhận diện AI độc lập hoàn toàn với băng tải."""
         en_bool = bool(enabled)
         with self.state_lock:
             self.detection_enabled = en_bool
             self._reset_detection_unlocked()
-        status_label = "ENABLED" if en_bool else "PAUSED (Conveyor unaffected)"
-        print(f"[DETECT] Object recognition = {status_label}")
-        self._emit_detection("idle" if en_bool else "paused")
+            is_running = self.system_running
+        status_label = "ENABLED" if en_bool else "PAUSED"
+        print(f"[DETECT] Object recognition = {status_label} (Conveyor running={is_running})")
+        self._emit_detection("idle" if en_bool else "paused", conveyor_running=is_running)
         return True
 
     def is_detection_enabled(self):
@@ -525,7 +684,6 @@ class PiESP32Comm:
     # --------------------------------------------------
 
     def _handle_cylinder_feedback(self, parsed):
-
         pushed_cylinders = parsed["pushed_cylinders"]
         class_id_raw = parsed["class_id_raw"]
         shape_name = None
@@ -575,7 +733,6 @@ class PiESP32Comm:
                 print(f"[CALLBACK ERROR] on_cylinder_push: {callback_err}")
 
     def _handle_telemetry(self, data):
-
         speed_pct = float(data.get("speed", 0.0))
         target_pct = int(data.get("target_speed", 0))
         mode = str(data.get("mode", "stopped"))
@@ -584,14 +741,24 @@ class PiESP32Comm:
         target_ms = pwm_to_ms(target_pct)
         level = speed_level_from_pwm(target_pct if target_pct > 0 else speed_pct)
 
+        just_started = False
         with self.state_lock:
+            was_running = self.system_running
             self.conveyor_speed = speed_pct
             self.target_speed = target_pct
             self.system_mode = mode
             self.system_running = running
+            if not running:
+                self.dispatched_to_belt = False
+            elif not was_running and running:
+                just_started = True
             if level != "stopped":
                 self.speed_level = level
             active_level = self.speed_level
+
+        if just_started:
+            # Nếu bấm nút cứng START trên tủ điện khi có vật đang nằm sẵn dưới Camera
+            self._dispatch_confirmed_waiting_object_if_any()
 
         if (
             mode != self._last_logged_mode
@@ -621,58 +788,16 @@ class PiESP32Comm:
                 print(f"[CALLBACK ERROR] on_telemetry: {callback_err}")
 
     # --------------------------------------------------
-    # RECEIVE ESP32 RESPONSE (HARDWARE USB MODE)
-    # --------------------------------------------------
-
-    def _receive_loop(self):
-
-        while self.running:
-
-            try:
-
-                line = self.ser.readline()
-
-                if not line:
-                    continue
-
-                response = line.decode(
-                    "utf-8",
-                    errors="ignore"
-                ).strip()
-
-                if not response:
-                    continue
-
-                if response.startswith("ACK:"):
-                    print(f"[ACK] {response[4:]}")
-                    continue
-
-                cyl_parsed = parse_cylinder_feedback(response)
-                if cyl_parsed is not None:
-                    self._handle_cylinder_feedback(cyl_parsed)
-                    continue
-
-                try:
-                    data = json.loads(response)
-                    if isinstance(data, dict) and data.get("event") == "telemetry":
-                        self._handle_telemetry(data)
-                    else:
-                        print(f"[ESP32 RX] {data}")
-                except json.JSONDecodeError:
-                    print(f"[ESP32 RX] {response}")
-
-            except Exception as error:
-
-                print(f"[USB RX ERROR] {error}")
-                time.sleep(0.1)
-
-    # --------------------------------------------------
-    # YOLO DETECTION STATE MACHINE
+    # YOLO DETECTION STATE MACHINE (INDEPENDENT OF CONVEYOR)
     # Call once per inference frame
     # --------------------------------------------------
 
     def update_detection(self, class_id, confidence=None, fps=None, inference_ms=None):
-
+        """
+        Xử lý kết quả nhận diện theo từng khung hình Camera:
+        - Hoạt động ĐỘC LẬP 100% kể cả khi băng tải đang dừng hay đang chạy!
+        - Chỉ khi băng tải đang chạy (system_running=True) mới gửi lệnh kích hoạt hàng đợi xilanh.
+        """
         emit_stage = None
         emit_cid = None
         should_confirm = False
@@ -680,6 +805,8 @@ class PiESP32Comm:
         now = time.monotonic()
 
         with self.state_lock:
+            is_running = bool(self.system_running)
+
             if not self.detection_enabled:
                 if (
                     self.candidate_class is not None
@@ -688,19 +815,6 @@ class PiESP32Comm:
                 ):
                     self._reset_detection_unlocked()
                     emit_stage = "paused"
-            elif not self.system_running:
-                # Even when conveyor is stopped, if camera sees an object or clears,
-                # keep state machine clean without firing cylinders
-                if (
-                    self.candidate_class is not None
-                    or self.object_confirmed
-                    or self.lost_start is not None
-                ):
-                    self._reset_detection_unlocked()
-                    emit_stage = "idle"
-                elif (now - self._last_metrics_push) >= 2.0 and fps is not None:
-                    self._last_metrics_push = now
-                    emit_stage = "idle"
             else:
                 if class_id is None:
                     if self.object_confirmed:
@@ -718,6 +832,11 @@ class PiESP32Comm:
                         emit_stage = "idle"
                 elif class_id in CLASS_NAMES:
                     self.lost_start = None
+                    # Nếu vật dưới Camera được đổi trực tiếp sang hình khối khác (ví dụ lúc dừng băng test bằng tay),
+                    # chuyển ngay sang quét hình khối mới!
+                    if self.object_confirmed and class_id != self.sent_class:
+                        self._reset_detection_unlocked()
+
                     if not self.object_confirmed:
                         if class_id != self.candidate_class:
                             self.candidate_class = class_id
@@ -728,6 +847,11 @@ class PiESP32Comm:
                         else:
                             elapsed = now - self.candidate_start
                             should_confirm = elapsed >= CONFIRM_TIME
+                    elif (now - self._last_metrics_push) >= 2.0 and fps is not None:
+                        # Giữ cập nhật FPS/độ tin cậy mượt mà khi vật đang nằm yên dưới Camera lúc băng dừng
+                        self._last_metrics_push = now
+                        emit_stage = "confirmed"
+                        emit_cid = self.sent_class
 
         if emit_stage is not None:
             self._emit_detection(
@@ -736,22 +860,43 @@ class PiESP32Comm:
                 confidence=confidence,
                 fps=fps,
                 inference_ms=inference_ms,
+                conveyor_running=is_running,
             )
             return
 
-        if should_confirm and self.send_object(class_id):
+        if should_confirm:
             confirmed_now = False
+            need_belt_send = False
+
             with self.state_lock:
-                if self.detection_enabled and self.system_running and not self.object_confirmed:
+                if self.detection_enabled and not self.object_confirmed:
                     self.object_confirmed = True
                     self.sent_class = class_id
                     self._last_metrics_push = now
+                    is_running = bool(self.system_running)
+                    need_belt_send = is_running
+                    self.dispatched_to_belt = False
                     confirmed_now = True
+
+            if need_belt_send:
+                if self.send_object(class_id):
+                    with self.state_lock:
+                        self.dispatched_to_belt = True
                     print(
-                        f"[CONFIRMED] "
-                        f"{CLASS_NAMES[class_id]} "
-                        f"after {elapsed:.2f}s"
+                        f"[CONFIRMED] {CLASS_NAMES[class_id]} after {elapsed:.2f}s "
+                        f"-> Dispatched to Xilanh {class_id + 1}"
                     )
+                else:
+                    print(
+                        f"[CONFIRMED] {CLASS_NAMES[class_id]} after {elapsed:.2f}s "
+                        f"(USB pending)"
+                    )
+            elif confirmed_now:
+                print(
+                    f"[CONFIRMED] {CLASS_NAMES[class_id]} after {elapsed:.2f}s "
+                    f"(Conveyor stopped - live camera recognition active)"
+                )
+
             if confirmed_now:
                 self._emit_detection(
                     "confirmed",
@@ -759,6 +904,7 @@ class PiESP32Comm:
                     confidence=confidence,
                     fps=fps,
                     inference_ms=inference_ms,
+                    conveyor_running=is_running,
                 )
 
     # --------------------------------------------------
@@ -770,11 +916,11 @@ class PiESP32Comm:
         self.candidate_start = None
         self.object_confirmed = False
         self.sent_class = None
+        self.dispatched_to_belt = False
         self.lost_start = None
 
     def _reset_object(self):
-
-        print("[RESET] Previous object left detection zone")
+        print("[RESET] Object left detection zone")
         self._reset_detection_unlocked()
 
     # --------------------------------------------------
@@ -782,11 +928,7 @@ class PiESP32Comm:
     # --------------------------------------------------
 
     def close(self):
-
         self.running = False
         self.virtual_wake_event.set()
-
-        if self.ser is not None and self.ser.is_open:
-            self.ser.close()
-
+        self._close_serial_port()
         print("[ESP32] Closed")

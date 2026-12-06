@@ -986,9 +986,15 @@
             els.btnDetectionStop.classList.toggle("is-current", !detectionEnabled);
         }
         if (els.detectionStatusText) {
-            els.detectionStatusText.textContent = detectionEnabled
-                ? "Đang quan sát tự động"
-                : "Tạm nghỉ (Băng vẫn chạy)";
+            if (detectionEnabled) {
+                els.detectionStatusText.textContent = conveyorRunning
+                    ? "Đang quan sát tự động"
+                    : "Đang quan sát (Băng dừng)";
+            } else {
+                els.detectionStatusText.textContent = conveyorRunning
+                    ? "Tạm nghỉ (Băng vẫn chạy)"
+                    : "Đang tạm nghỉ";
+            }
         }
 
         // 4. Đồng hồ vận tốc & 3 mức tốc độ
@@ -1088,16 +1094,26 @@
             setVisionIcon("paused");
             els.visionConfBadge.textContent = "Tạm nghỉ";
             els.visionStatusTitle.textContent = "Mắt thần AI đang tạm nghỉ";
-            els.visionStatusSub.textContent = "Băng tải vẫn vận hành bình thường theo ý bạn";
+            els.visionStatusSub.textContent = conveyorRunning
+                ? "Băng tải vẫn vận hành bình thường theo ý bạn"
+                : "Bật lại Mắt thần AI để Camera bắt đầu nhận diện";
         } else if (vStage === "confirmed" && vShape) {
             setVisionIcon(vShape);
             els.visionConfBadge.textContent = vConfPct ? `${vConfPct}% chính xác` : "Đã xác nhận";
             els.visionStatusTitle.textContent = `Đã nhận diện: ${vShapeVi}!`;
-            els.visionStatusSub.textContent = vTargetCyl
-                ? `Đang chuyển nhịp nhàng về Khay số ${vTargetCyl}`
-                : "Đã gửi lệnh phân loại xuống băng tải";
+            els.visionStatusSub.textContent = conveyorRunning
+                ? vTargetCyl
+                    ? `Đang chuyển nhịp nhàng về Khay số ${vTargetCyl}`
+                    : "Đã gửi lệnh phân loại xuống băng tải"
+                : `Băng tải đang dừng • Bật băng để đưa về Khay số ${vTargetCyl || 1}`;
             if (!isFirstRender) {
-                flashShapeLiveTag(vShape, `→ Đang đi về Khay ${vTargetCyl || ""}`, 2400);
+                flashShapeLiveTag(
+                    vShape,
+                    conveyorRunning
+                        ? `→ Đang đi về Khay ${vTargetCyl || ""}`
+                        : "👁️ Đang dưới Camera",
+                    2400
+                );
             }
         } else if (vStage === "scanning" && vShape) {
             setVisionIcon(vShape);
@@ -1106,24 +1122,27 @@
             els.visionStatusSub.textContent = "Đang giữ nhịp xác nhận hình khối 3D";
         } else {
             setVisionIcon("idle");
-            els.visionConfBadge.textContent = conveyorRunning ? "Trực tiếp" : "Chế độ chờ";
-            els.visionStatusTitle.textContent = conveyorRunning
-                ? "Đang quan sát vùng nhận diện"
-                : "Camera sẵn sàng quan sát";
+            els.visionConfBadge.textContent = "Trực tiếp";
+            els.visionStatusTitle.textContent = "Đang quan sát vùng nhận diện";
             els.visionStatusSub.textContent = conveyorRunning
                 ? "Đặt khối 3D lên băng tải để phân loại tự động"
-                : "Khởi động băng tải để bắt đầu đón vật phẩm";
+                : "Băng tải đang dừng • Đưa vật vào dưới Camera vẫn nhận diện ngay";
         }
 
         // Cập nhật câu chào và bầu không khí tổng thể trên Hero Card
         if (els.heroCard && els.heroHeadline && els.heroSummary) {
             if (vStage === "confirmed" && vShape) {
                 els.heroCard.className = "hero-card mood-detect";
-                els.heroHeadline.textContent = `Vừa phát hiện ${vShapeVi}!`;
-                els.heroSummary.textContent =
-                    `Mắt thần AI đã nhận diện ${vShapeVi}` +
-                    (vConfPct ? ` với độ tin cậy ${vConfPct}%` : "") +
-                    ` và điều phối cánh tay Khay số ${vTargetCyl || 1} sẵn sàng đón hàng.`;
+                els.heroHeadline.textContent = conveyorRunning
+                    ? `Vừa phát hiện ${vShapeVi}!`
+                    : `Nhận diện ${vShapeVi} (Băng đang dừng)`;
+                els.heroSummary.textContent = conveyorRunning
+                    ? `Mắt thần AI đã nhận diện ${vShapeVi}` +
+                      (vConfPct ? ` với độ tin cậy ${vConfPct}%` : "") +
+                      ` và điều phối cánh tay Khay số ${vTargetCyl || 1} sẵn sàng đón hàng.`
+                    : `Camera AI vẫn làm việc trực tiếp và nhận ra ${vShapeVi}` +
+                      (vConfPct ? ` (${vConfPct}%)` : "") +
+                      `. Nếu bật băng tải ngay lúc này, vật sẽ được đưa về Khay số ${vTargetCyl || 1}.`;
             } else if (vStage === "scanning" && vShape) {
                 els.heroCard.className = "hero-card mood-detect";
                 els.heroHeadline.textContent = `Đang ngắm nhìn ${vShapeVi}...`;
@@ -1140,11 +1159,16 @@
                 els.heroHeadline.textContent = "Băng tải đang chạy tự do";
                 els.heroSummary.textContent =
                     "Nhận diện AI đang tạm nghỉ theo lựa chọn của bạn — vật phẩm trên băng sẽ đi thẳng mà không kích hoạt xilanh.";
+            } else if (!conveyorRunning && detectionEnabled) {
+                els.heroCard.className = "hero-card mood-calm";
+                els.heroHeadline.textContent = "Băng tải đang dừng • Camera AI vẫn mở";
+                els.heroSummary.textContent =
+                    "Mắt thần AI vẫn đang nhận diện trực tiếp dưới ống kính. Bạn có thể đưa khối 3D vào kiểm tra ngay hoặc bật băng tải để phân loại.";
             } else {
                 els.heroCard.className = "hero-card mood-calm";
                 els.heroHeadline.textContent = "Hệ thống đang nghỉ ngơi";
                 els.heroSummary.textContent =
-                    "Không gian đang yên tĩnh. Chạm nhẹ vào công tắc Băng tải chuyền bên dưới bất cứ lúc nào để bắt đầu mẻ mới.";
+                    "Cả băng tải và Mắt thần AI đều đang tạm dừng. Chạm nhẹ vào công tắc bên dưới bất cứ lúc nào để hoạt động lại.";
             }
         }
 
@@ -1212,9 +1236,12 @@
                             evt.confidence !== null && evt.confidence !== undefined
                                 ? ` (${Math.round(Number(evt.confidence) * 100)}%)`
                                 : "";
-                        const destStr = evt.target_cylinder
-                            ? ` → điều hướng về Khay số ${evt.target_cylinder}`
-                            : "";
+                        let destStr = "";
+                        if (evt.conveyor_running === false) {
+                            destStr = " • Nhận diện khi băng tải đang dừng";
+                        } else if (evt.target_cylinder) {
+                            destStr = ` → điều hướng về Khay số ${evt.target_cylinder}`;
+                        }
                         return (
                             `<li>` +
                             `<span class="evt-left">` +
@@ -1329,7 +1356,7 @@
             demoSim.tick += 1;
             const cycle = demoSim.tick % 16;
 
-            if (demoSim.running && demoSim.detectionEnabled && demoSim.tick >= 4) {
+            if (demoSim.detectionEnabled && demoSim.tick >= 4) {
                 if (cycle === 4) {
                     demoSim.activeItem =
                         shapeDefs[Math.floor(Math.random() * shapeDefs.length)];
@@ -1344,7 +1371,7 @@
                     demoSim.vision.shape = picked.name;
                     demoSim.vision.target_cylinder = picked.cyl;
                     demoSim.vision.confidence = conf;
-                    demoSim.vision.in_transit_count = 1;
+                    demoSim.vision.in_transit_count = demoSim.running ? 1 : 0;
 
                     demoSim.eventSeq += 1;
                     const nowStr = new Date().toTimeString().slice(0, 8);
@@ -1354,9 +1381,12 @@
                         time: nowStr,
                         cylinders: [],
                         target_cylinder: picked.cyl,
+                        conveyor_running: demoSim.running,
                         shape: picked.name,
                         confidence: conf,
-                        raw: `camera:${picked.name.toLowerCase()} -> khay ${picked.cyl}`,
+                        raw: demoSim.running
+                            ? `camera:${picked.name.toLowerCase()} -> khay ${picked.cyl}`
+                            : `camera:${picked.name.toLowerCase()} [băng dừng]`,
                     });
                     if (demoSim.recentEvents.length > 16) demoSim.recentEvents.pop();
                 } else if (cycle === 9 && demoSim.activeItem) {
@@ -1364,29 +1394,31 @@
                     demoSim.vision.shape = null;
                     demoSim.vision.confidence = null;
                 } else if (cycle === 12 && demoSim.activeItem) {
-                    const picked = demoSim.activeItem;
-                    demoSim.counts[picked.name] += 1;
-                    demoSim.cylCounts[picked.cyl] += 1;
-                    demoSim.vision.in_transit_count = 0;
-                    demoSim.eventSeq += 1;
+                    if (demoSim.running) {
+                        const picked = demoSim.activeItem;
+                        demoSim.counts[picked.name] += 1;
+                        demoSim.cylCounts[picked.cyl] += 1;
+                        demoSim.vision.in_transit_count = 0;
+                        demoSim.eventSeq += 1;
 
-                    const rawLine =
-                        `xilanh1:${picked.cyl === 1 ? "y" : "n"}, ` +
-                        `xilanh2:${picked.cyl === 2 ? "y" : "n"}, ` +
-                        `xilanh3:${picked.cyl === 3 ? "y" : "n"}, ` +
-                        `class_id:${picked.cid}`;
-                    demoSim.lastRaw = rawLine;
+                        const rawLine =
+                            `xilanh1:${picked.cyl === 1 ? "y" : "n"}, ` +
+                            `xilanh2:${picked.cyl === 2 ? "y" : "n"}, ` +
+                            `xilanh3:${picked.cyl === 3 ? "y" : "n"}, ` +
+                            `class_id:${picked.cid}`;
+                        demoSim.lastRaw = rawLine;
 
-                    const nowStr = new Date().toTimeString().slice(0, 8);
-                    demoSim.recentEvents.unshift({
-                        id: demoSim.eventSeq,
-                        kind: "push",
-                        time: nowStr,
-                        cylinders: [picked.cyl],
-                        shape: picked.name,
-                        raw: rawLine,
-                    });
-                    if (demoSim.recentEvents.length > 16) demoSim.recentEvents.pop();
+                        const nowStr = new Date().toTimeString().slice(0, 8);
+                        demoSim.recentEvents.unshift({
+                            id: demoSim.eventSeq,
+                            kind: "push",
+                            time: nowStr,
+                            cylinders: [picked.cyl],
+                            shape: picked.name,
+                            raw: rawLine,
+                        });
+                        if (demoSim.recentEvents.length > 16) demoSim.recentEvents.pop();
+                    }
                     demoSim.activeItem = null;
                 }
             } else {

@@ -20,22 +20,23 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 | **⚡ Tiêu chuẩn** | `Medium` | `65%` | `0.13 m/s` | **Mặc định khi khởi động** |
 | **🚀 Tăng tốc** | `Fast` | `80%` | `0.16 m/s` | Năng suất cao |
 
-> *(\*) Vận tốc `m/s` được tính từ hằng số `MAX_SPEED_AT_100_PWM_MS = 0.20` (tức `0.20 m/s` ở 100% PWM). Xem **Mục 7** bên dưới nếu muốn hiệu chỉnh theo số đo thực tế của băng tải.*
+> *(\*) Vận tốc `m/s` được tính từ hằng số `MAX_SPEED_AT_100_PWM_MS = 0.20` (tức `0.20 m/s` ở 100% PWM). Xem **Mục 6** bên dưới nếu muốn hiệu chỉnh theo số đo thực tế của băng tải.*
 
 ### Kiến trúc All-in-One trên Raspberry Pi 5 (`https://3dshapes-detection.online`)
 * **Một máy chủ duy nhất — Không cần VPS, không cần mở 2 cửa sổ SSH:**
   * Toàn bộ giao diện Frontend và Backend (`web/server.py`) chạy trực tiếp trên **Raspberry Pi 5** và được nối thẳng ra tên miền **`https://3dshapes-detection.online`** qua dịch vụ chạy ngầm **Cloudflare Named Tunnel** (trạm trung chuyển sát Việt Nam, ping thực tế chỉ **`~35 – 50 ms`**, có sẵn HTTPS và chống DDoS).
 * **WebSocket 2 chiều (`/api/ws`) + Phản hồi tức thì (`0 ms Optimistic UI`):**
   * Vì cả Web và API cùng nằm trên `https://3dshapes-detection.online` (**Same-Origin**), trình duyệt **không bao giờ tốn bước chờ `OPTIONS` CORS Preflight**, mọi thao tác gạt công tắc đi thẳng qua kết nối `wss://3dshapes-detection.online/api/ws` trong **1 gói tin duy nhất**.
-* **Góc nhìn Mắt thần AI trực tiếp & Giao diện Nhà thông minh:**
-  * Ngay khi vật thể lọt vào Camera (`scanning`) và xác nhận sau `0.35s` (`confirmed`), Pi đẩy trạng thái tức thì lên Web trước cả khi vật trôi tới xilanh.
+* **Góc nhìn Mắt thần AI độc lập 100% với Băng tải & Cắm nóng USB ESP32 (`Hot-plug`):**
+  * **Băng tải và Camera AI hoạt động hoàn toàn độc lập:** Khi bạn **dừng băng tải**, Camera AI vẫn tiếp tục nhận diện trực tiếp mọi khối 3D đưa vào dưới ống kính và hiển thị ngay lên Web (mà không kích hoạt nhầm xilanh); nếu vật vẫn nằm dưới Camera khi bạn bấm **Chạy băng tải**, lệnh đẩy sẽ tự động gửi xuống ESP32. Ngược lại, khi **tạm nghỉ AI**, băng tải vẫn chạy tự do bình thường.
+  * **Tự động cắm nóng & kết nối lại ESP32-S3 (`USB Hot-plug`):** Ưu tiên nhận diện đúng cổng Native USB OTG (`VID 0x303A`); nếu bật Pi trước rồi mới cắm cáp USB ESP32-S3 sau (hoặc cáp bị lỏng rồi cắm lại), Pi tự động chuyển từ giả lập sang điều khiển phần cứng thật tức thì mà không cần khởi động lại chương trình.
   * Giao diện kính mờ hiện đại lấy cảm hứng từ **Ứng dụng Thời tiết & Nhà thông minh**, hỗ trợ chuyển đổi **☀️ Bầu trời sáng** / **🌙 Đêm cực quang**.
 
 ### Phân quyền đăng nhập & bảo mật
 | Quyền truy cập | Quyền hạn trên giao diện & API |
 | :--- | :--- |
 | **Người ngoài (`Khách xem` — Chưa đăng nhập)** | **Chỉ được xem trực tiếp**: theo dõi góc nhìn Camera AI trực tiếp, sản lượng 3 khay, đồng hồ vận tốc (`m/s`), trạng thái cánh tay khí nén 1/2/3 và dòng thời gian. Mọi lệnh điều khiển bị chặn `401 Unauthorized` tại cả REST API lẫn WebSocket. |
-| **Người vận hành (Đã đăng nhập)** | **Toàn quyền điều khiển**:<br>• **Băng tải chuyền (`Chạy` / `Dừng`)**: khởi động hoặc dừng băng tải an toàn từ xa.<br>• **Mắt thần AI (`Bật AI` / `Tạm nghỉ`)**: tạm dừng nhận diện AI **mà băng tải vẫn chạy bình thường**, hoặc bật lại.<br>• **Chế độ vận tốc**: chuyển đổi tức thì 3 mức `Êm ái / Tiêu chuẩn / Tăng tốc`.<br>• **Làm mới mẻ**: đặt lại bộ đếm sản lượng về `0`. |
+| **Người vận hành (Đã đăng nhập)** | **Toàn quyền điều khiển độc lập**:<br>• **Băng tải chuyền (`Chạy` / `Dừng`)**: khởi động hoặc dừng băng tải an toàn từ xa *(khi dừng băng tải, Camera AI vẫn tiếp tục nhận diện trực tiếp bình thường)*.<br>• **Mắt thần AI (`Bật AI` / `Tạm nghỉ`)**: tạm dừng nhận diện AI *mà băng tải vẫn chạy bình thường*, hoặc bật lại.<br>• **Chế độ vận tốc**: chuyển đổi tức thì 3 mức `Êm ái / Tiêu chuẩn / Tăng tốc`.<br>• **Làm mới mẻ**: đặt lại bộ đếm sản lượng về `0`. |
 
 * **Bảo mật tài khoản (KHÔNG lưu trong Git — Token chữ ký HMAC bền vững):**
   * Tài khoản điều khiển chỉ lưu cục bộ ngoài màn hình Desktop của Pi tại `~/Desktop/tai_khoan_web.txt`:
@@ -163,6 +164,7 @@ idf.py -p COMx flash
   * Phát hiện vật mới: `{"event":"new_object","class_id":"0"}` (`"0"`=Cuboid, `"1"`=Cube, `"2"`=Cylinder)
   * Đổi tốc độ băng tải: `{"event":"set_speed","level":"fast","speed":80}` (`slow`=50, `medium`=65, `fast`=80)
   * Chạy / dừng băng tải: `{"event":"set_state","running":true | false}`
+  * Đồng bộ trạng thái tức thì khi kết nối USB: `{"event":"get_status"}`
 * **ESP32-S3 $\rightarrow$ Pi 5:**
   * Xác nhận lệnh: `ACK:<chuỗi_json>`
   * Phản hồi xilanh đẩy vật: `xilanh1:y, xilanh2:n, xilanh3:n, class_id:0`

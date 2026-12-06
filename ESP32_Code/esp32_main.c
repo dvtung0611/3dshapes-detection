@@ -78,8 +78,8 @@ static const TickType_t position_delay     = pdMS_TO_TICKS(1800); /* Sensor 2/3 
 #define ACTUATOR_TASK_STACK_SIZE        4096
 #define USB_RX_BUFFER_SIZE              64
 #define USB_LINE_BUFFER_SIZE            256
-#define USB_QUEUE_LENGTH                10
-#define USB_TX_QUEUE_LENGTH             16
+#define USB_QUEUE_LENGTH                24
+#define USB_TX_QUEUE_LENGTH             24
 #define USB_TX_LINE_MAX                 (USB_LINE_BUFFER_SIZE + 16)
 #define POSITION_QUEUE_LENGTH           16
 #define SENSOR_EVENT_QUEUE_LENGTH       8
@@ -330,39 +330,41 @@ static void apply_position(int position)
 static void motor_pwm_ramp_task(void *arg)
 {
     (void)arg;
-    uint32_t step_duty = (MOTOR_PWM_DUTY_MAX * SPEED_STEP_PERCENT + 99) / 100;
+    uint32_t run_step_duty = (MOTOR_PWM_DUTY_MAX * SPEED_STEP_PERCENT + 99) / 100;
+    uint32_t stop_step_duty = (MOTOR_PWM_DUTY_MAX * STOP_PWM_STEP_PERCENT + 99) / 100;
     const TickType_t step_interval = pdMS_TO_TICKS(STEP_TIME_MS);
-    if (step_duty == 0) {
-        step_duty = 1;
+    if (run_step_duty == 0) {
+        run_step_duty = 1;
+    }
+    if (stop_step_duty == 0) {
+        stop_step_duty = 1;
     }
 
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
-        xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
-        if (!system_running) {
-            xSemaphoreGive(motor_pwm_mutex);
-            continue;
-        }
-        motor_pwm_ramp_enabled = true;
-        xSemaphoreGive(motor_pwm_mutex);
-
         while (true) {
             xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
-            if (!system_running || !motor_pwm_ramp_enabled) {
+            if (!motor_pwm_ramp_enabled) {
                 xSemaphoreGive(motor_pwm_mutex);
                 break;
             }
 
-            const uint32_t target_duty =
-                (MOTOR_PWM_DUTY_MAX * motor_pwm_target_percent) / 100;
+            const bool is_running = system_running;
+            const uint32_t target_pct = is_running ? motor_pwm_target_percent : 0;
+            const uint32_t target_duty = (MOTOR_PWM_DUTY_MAX * target_pct) / 100;
+            const uint32_t step_duty = is_running ? run_step_duty : stop_step_duty;
             uint32_t duty = motor_pwm_current_duty;
+
             if (duty < target_duty) {
                 duty = (target_duty - duty > step_duty) ? (duty + step_duty) : target_duty;
             } else if (duty > target_duty) {
                 duty = (duty - target_duty > step_duty) ? (duty - step_duty) : target_duty;
             } else {
+                motor_pwm_ramp_enabled = false;
                 xSemaphoreGive(motor_pwm_mutex);
+                usb_send_speed_telemetry();
+                ESP_LOGI(TAG, "Conveyor PWM reached target=%" PRIu32 "%%", target_pct);
                 break;
             }
 
@@ -372,8 +374,6 @@ static void motor_pwm_ramp_task(void *arg)
 
             ulTaskNotifyTake(pdTRUE, step_interval);
         }
-
-        ESP_LOGI(TAG, "Conveyor PWM reached target=%" PRIu32 "%%", motor_pwm_target_percent);
     }
 }
 
@@ -721,11 +721,8 @@ static void system_stop_runtime(void)
 
     xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
     motor_pwm_target_percent = 0;
-    motor_pwm_ramp_enabled = false;
+    motor_pwm_ramp_enabled = (motor_pwm_current_duty > 0);
     xSemaphoreGive(motor_pwm_mutex);
-
-    /* Immediately notify Pi that system_running=false before gradual ramp-down */
-    usb_send_speed_telemetry();
 
     if (sensor_event_queue != NULL) {
         xQueueReset(sensor_event_queue);
@@ -737,34 +734,16 @@ static void system_stop_runtime(void)
             SYSTEM_STOPPED_BIT,
             pdTRUE,
             pdTRUE,
-            pdMS_TO_TICKS(1000));
+            pdMS_TO_TICKS(250));
     }
     positions_all_off();
 
-    uint32_t step_duty = (MOTOR_PWM_DUTY_MAX * STOP_PWM_STEP_PERCENT + 99) / 100;
-    if (step_duty == 0) {
-        step_duty = 1;
+    /* Delegate smooth PWM ramp-down to motor_pwm_ramp_task so USB RX & buttons never block */
+    if (motor_pwm_ramp_task_handle != NULL) {
+        xTaskNotifyGive(motor_pwm_ramp_task_handle);
     }
 
-    while (true) {
-        xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
-        if (motor_pwm_current_duty == 0) {
-            xSemaphoreGive(motor_pwm_mutex);
-            break;
-        }
-        uint32_t duty = (motor_pwm_current_duty > step_duty)
-            ? (motor_pwm_current_duty - step_duty)
-            : 0;
-        motor_pwm_set_duty(duty);
-        motor_pwm_current_duty = duty;
-        xSemaphoreGive(motor_pwm_mutex);
-
-        if (duty > 0) {
-            vTaskDelay(pdMS_TO_TICKS(STEP_TIME_MS));
-        }
-    }
-
-    ESP_LOGI(TAG, "System STOPPED (PWM duty=0%%)");
+    ESP_LOGI(TAG, "System STOPPED (ramping PWM down asynchronously)");
     usb_send_speed_telemetry();
     xSemaphoreGive(system_ctrl_mutex);
 }
@@ -981,25 +960,36 @@ static void process_usb_command(const char *payload)
         return;
     }
 
+    /* Command 4: Immediate telemetry sync when Pi connects / hot-plugs over USB */
+    if (strcmp(event_item->valuestring, "get_status") == 0) {
+        usb_send_speed_telemetry();
+        cJSON_Delete(root);
+        return;
+    }
+
     cJSON_Delete(root);
 }
 
 static void usb_cdc_rx_callback(int itf, cdcacm_event_t *event)
 {
     (void)event;
-    size_t rx_size = 0;
-    esp_err_t ret = tinyusb_cdcacm_read(
-        itf, usb_rx_buffer, sizeof(usb_rx_buffer), &rx_size);
-    if (ret != ESP_OK || rx_size == 0) {
-        return;
-    }
+    /* Drain entire TinyUSB RX FIFO so commands >64 bytes or back-to-back commands never stall */
+    while (true) {
+        size_t rx_size = 0;
+        esp_err_t ret = tinyusb_cdcacm_read(
+            itf, usb_rx_buffer, sizeof(usb_rx_buffer), &rx_size);
+        if (ret != ESP_OK || rx_size == 0) {
+            break;
+        }
 
-    usb_message_t message = {
-        .length = rx_size,
-    };
-    memcpy(message.data, usb_rx_buffer, rx_size);
-    if (xQueueSend(usb_rx_queue, &message, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "USB RX queue full; dropping data");
+        usb_message_t message = {
+            .length = rx_size,
+        };
+        memcpy(message.data, usb_rx_buffer, rx_size);
+        if (xQueueSend(usb_rx_queue, &message, 0) != pdTRUE) {
+            ESP_LOGW(TAG, "USB RX queue full; dropping data");
+            break;
+        }
     }
 }
 

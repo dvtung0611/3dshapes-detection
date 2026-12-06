@@ -766,21 +766,20 @@ class SystemStateStore:
         }
 
     def request_conveyor_running(self, running):
+        """
+        Chạy / dừng băng tải.
+        LƯU Ý: Dừng băng tải KHÔNG tắt hay xóa kết quả nhận diện của Camera AI!
+        """
         run_bool = bool(running)
         mono_now = time.monotonic()
 
         with self._lock:
             handler = self._conveyor_handler
+            prev_running = bool(self._conveyor["running"])
             self._conveyor["running"] = run_bool
             self._conveyor["mode"] = "automatic" if run_bool else "stopped"
             if not run_bool:
                 self._vision["in_transit_count"] = 0
-                if self._vision["stage"] in ("scanning", "confirmed"):
-                    self._vision["stage"] = "idle" if self._detection_enabled else "paused"
-                    self._vision["shape"] = None
-                    self._vision["class_id"] = None
-                    self._vision["target_cylinder"] = None
-                    self._vision["confidence"] = None
             self._cmd_running_until = mono_now + 0.9
             self._cmd_running_target = run_bool
             self._last_tel_sig = None
@@ -795,8 +794,22 @@ class SystemStateStore:
         if handler is not None:
             ok = bool(handler(run_bool))
 
+        if not ok:
+            with self._lock:
+                self._conveyor["running"] = prev_running
+                self._conveyor["mode"] = "automatic" if prev_running else "stopped"
+                self._cmd_running_until = 0.0
+                snapshot = self._build_snapshot_unlocked(bump_seq=True)
+            self._broadcast(snapshot)
+            return {
+                "ok": False,
+                "error": "Mạch ESP32 chưa kết nối cáp USB OTG (không thể điều khiển băng tải).",
+                "running": prev_running,
+                "state": snapshot,
+            }
+
         return {
-            "ok": ok,
+            "ok": True,
             "running": run_bool,
             "state": snapshot,
         }
@@ -888,18 +901,28 @@ class SystemStateStore:
                 self._vision["inference_ms"] = round(float(inference_ms), 1)
 
             if stage == "confirmed" and shape and (prev_stage != "confirmed" or prev_shape != shape):
+                belt_running = bool(
+                    det.get("conveyor_running")
+                    if "conveyor_running" in det and det.get("conveyor_running") is not None
+                    else self._conveyor["running"]
+                )
                 self._vision["detected_total"] += 1
-                self._vision["in_transit_count"] = min(16, self._vision["in_transit_count"] + 1)
+                if belt_running:
+                    self._vision["in_transit_count"] = min(16, self._vision["in_transit_count"] + 1)
                 self._vision["last_detected_shape"] = shape
                 self._vision["last_detected_at"] = now
 
                 self._event_seq += 1
                 time_str = datetime.fromtimestamp(now).strftime("%H:%M:%S")
                 conf_pct = f"{round(float(confidence) * 100)}%" if confidence is not None else ""
+                if belt_running and target_cyl:
+                    dest_suffix = f" -> khay {target_cyl}"
+                else:
+                    dest_suffix = " [băng dừng]"
                 raw_desc = (
                     f"camera:{shape.lower()}"
                     + (f" ({conf_pct})" if conf_pct else "")
-                    + (f" -> khay {target_cyl}" if target_cyl else "")
+                    + dest_suffix
                 )
                 self._recent_events.appendleft({
                     "id": self._event_seq,
@@ -908,6 +931,7 @@ class SystemStateStore:
                     "timestamp": now,
                     "cylinders": [],
                     "target_cylinder": target_cyl,
+                    "conveyor_running": belt_running,
                     "shape": shape,
                     "confidence": confidence,
                     "manual": False,
@@ -2060,9 +2084,10 @@ def _run_demo_simulation(stop_event):
             "timestamp": time.time(),
         })
 
-        # Chu kỳ mô phỏng 16 nhịp (~4.0s): quét AI -> xác nhận -> đẩy vào khay
+        # Chu kỳ mô phỏng 16 nhịp (~4.0s): Camera AI vẫn quét & nhận diện kể cả khi dừng băng tải;
+        # chỉ khi băng tải chạy (running=True) thì xilanh mới đẩy vật vào khay!
         cycle = tick % 16
-        if running and det_enabled and tick >= 4:
+        if det_enabled and tick >= 4:
             if cycle == 4:
                 active_item = random.choice(shapes)
                 cid, shape_name, cyl_num = active_item
@@ -2074,6 +2099,7 @@ def _run_demo_simulation(stop_event):
                     "confidence": round(random.uniform(0.84, 0.93), 2),
                     "fps": round(random.uniform(22.0, 27.5), 1),
                     "inference_ms": round(random.uniform(24.0, 32.0), 1),
+                    "conveyor_running": running,
                     "timestamp": time.time(),
                 })
             elif cycle == 6 and active_item is not None:
@@ -2086,6 +2112,7 @@ def _run_demo_simulation(stop_event):
                     "confidence": round(random.uniform(0.93, 0.99), 2),
                     "fps": round(random.uniform(23.0, 28.0), 1),
                     "inference_ms": round(random.uniform(23.0, 30.0), 1),
+                    "conveyor_running": running,
                     "timestamp": time.time(),
                 })
             elif cycle == 9 and active_item is not None:
@@ -2093,30 +2120,32 @@ def _run_demo_simulation(stop_event):
                     "stage": "idle",
                     "fps": round(random.uniform(23.0, 28.0), 1),
                     "inference_ms": round(random.uniform(23.0, 30.0), 1),
+                    "conveyor_running": running,
                     "timestamp": time.time(),
                 })
             elif cycle == 12 and active_item is not None:
-                cid, shape_name, cyl_num = active_item
-                cyl_dict = {
-                    "xilanh1": cyl_num == 1,
-                    "xilanh2": cyl_num == 2,
-                    "xilanh3": cyl_num == 3,
-                }
-                raw_line = (
-                    f"xilanh1:{'y' if cyl_dict['xilanh1'] else 'n'}, "
-                    f"xilanh2:{'y' if cyl_dict['xilanh2'] else 'n'}, "
-                    f"xilanh3:{'y' if cyl_dict['xilanh3'] else 'n'}, "
-                    f"class_id:{cid}"
-                )
-                state_store.record_cylinder_push({
-                    "cylinders": cyl_dict,
-                    "pushed_cylinders": [cyl_num],
-                    "shape": shape_name,
-                    "manual": False,
-                    "virtual": True,
-                    "raw": raw_line,
-                    "timestamp": time.time(),
-                })
+                if running:
+                    cid, shape_name, cyl_num = active_item
+                    cyl_dict = {
+                        "xilanh1": cyl_num == 1,
+                        "xilanh2": cyl_num == 2,
+                        "xilanh3": cyl_num == 3,
+                    }
+                    raw_line = (
+                        f"xilanh1:{'y' if cyl_dict['xilanh1'] else 'n'}, "
+                        f"xilanh2:{'y' if cyl_dict['xilanh2'] else 'n'}, "
+                        f"xilanh3:{'y' if cyl_dict['xilanh3'] else 'n'}, "
+                        f"class_id:{cid}"
+                    )
+                    state_store.record_cylinder_push({
+                        "cylinders": cyl_dict,
+                        "pushed_cylinders": [cyl_num],
+                        "shape": shape_name,
+                        "manual": False,
+                        "virtual": True,
+                        "raw": raw_line,
+                        "timestamp": time.time(),
+                    })
                 active_item = None
         else:
             active_item = None
@@ -2179,12 +2208,16 @@ def main():
             on_cylinder_push=state_store.record_cylinder_push,
             on_telemetry=state_store.record_telemetry,
             on_detection=state_store.record_detection,
+            on_connection_change=state_store.set_esp32_connected,
         )
         state_store.set_speed_handler(esp32_comm.send_speed)
         state_store.set_conveyor_handler(esp32_comm.send_running_state)
         state_store.set_detection_handler(esp32_comm.set_detection_enabled)
         state_store.set_reset_handler(esp32_comm.reset_pushed_counts)
-        state_store.set_esp32_connected(True, virtual=esp32_comm.virtual_mode)
+        state_store.set_esp32_connected(
+            esp32_comm.virtual_mode or esp32_comm.ser is not None,
+            virtual=esp32_comm.virtual_mode,
+        )
     elif args.demo:
         print("[DEMO] Đang chạy chế độ mô phỏng băng tải, Camera AI & xilanh tự động...")
         sim_thread = threading.Thread(
