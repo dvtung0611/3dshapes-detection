@@ -37,6 +37,7 @@ USERS_FILE = BASE_DIR / "users.json"
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8080
+PUBLIC_DOMAIN_URL = os.environ.get("WEB_PUBLIC_URL", "https://3dshapes-detection.online")
 ESP32_STALE_SECONDS = 5.0
 
 # Không lưu cứng tài khoản/mật khẩu trong mã nguồn Git.
@@ -1158,6 +1159,15 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         super().log_message(fmt, *args)
 
+    def _get_real_client_ip(self):
+        cf_ip = self.headers.get("CF-Connecting-IP", "").strip()
+        if cf_ip:
+            return cf_ip
+        xff = self.headers.get("X-Forwarded-For", "").strip()
+        if xff:
+            return xff.split(",", 1)[0].strip()
+        return self.client_address[0] if self.client_address else "unknown"
+
     def _extract_bearer_token(self, payload=None):
         auth_header = self.headers.get("Authorization", "").strip()
         if auth_header.lower().startswith("bearer "):
@@ -1202,7 +1212,8 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "private, no-store, no-cache, max-age=0")
+        self.send_header("CDN-Cache-Control", "no-store")
         self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
@@ -1223,7 +1234,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         if client_etag and client_etag == entry["etag"]:
             self.send_response(HTTPStatus.NOT_MODIFIED)
             self.send_header("ETag", entry["etag"])
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "public, no-cache, must-revalidate")
             self.end_headers()
             return
 
@@ -1238,7 +1249,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("ETag", entry["etag"])
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", "public, no-cache, must-revalidate")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1366,7 +1377,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "Invalid JSON"}, HTTPStatus.BAD_REQUEST)
                 return
 
-            client_ip = self.client_address[0] if self.client_address else "unknown"
+            client_ip = self._get_real_client_ip()
             session_data, err_msg, status_code = auth_manager.authenticate(
                 payload.get("username"),
                 payload.get("password"),
@@ -1386,10 +1397,15 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True})
             return
 
-        # 2. Sự kiện cầu nối nội bộ trên localhost (chỉ cho phép loopback 127.0.0.1 / ::1)
+        # 2. Sự kiện cầu nối nội bộ trên localhost (chặn hoàn toàn các request đi từ ngoài qua Cloudflare Tunnel)
         if clean_path == "/api/internal/event":
             client_ip = self.client_address[0] if self.client_address else ""
-            if client_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            is_tunneled = bool(
+                self.headers.get("CF-Connecting-IP")
+                or self.headers.get("CF-Ray")
+                or self.headers.get("X-Forwarded-For")
+            )
+            if is_tunneled or client_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
                 self._send_json({"error": "Forbidden"}, HTTPStatus.FORBIDDEN)
                 return
 
@@ -1600,6 +1616,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Transfer-Encoding", "chunked")
         self.send_header("Cache-Control", "no-cache, no-store, no-transform")
+        self.send_header("CDN-Cache-Control", "no-store")
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("Content-Encoding", "identity")
@@ -1766,8 +1783,8 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
     server_thread.start()
 
     print(
-        f"[WEB] Dashboard đang chạy tại: http://{local_ip}:{port} "
-        f"(hoặc http://localhost:{port})"
+        f"[WEB] Tên miền chính thức : {PUBLIC_DOMAIN_URL}\n"
+        f"[WEB] Mạng nội bộ (LAN)   : http://{local_ip}:{port} (hoặc http://localhost:{port})"
     )
     print(f"[AUTH] {auth_manager.describe_status()}")
 
@@ -2001,8 +2018,9 @@ def main():
     local_ip = get_local_ip()
     print("=" * 64)
     print(" HỆ THỐNG GIÁM SÁT PHÂN LOẠI VẬT THỂ 3D - WEB SERVER (REALTIME)")
+    print(f" Tên miền Internet  : {PUBLIC_DOMAIN_URL}")
+    print(f" Truy cập mạng LAN  : http://{local_ip}:{args.port}")
     print(f" Truy cập trên Pi   : http://localhost:{args.port}")
-    print(f" Truy cập từ xa     : http://{local_ip}:{args.port}")
     print(f" Giao thức tốc độ   : WebSocket (/api/ws) + Chunked SSE (/api/events)")
     print(f" Phân quyền         : {auth_manager.describe_status()}")
     print(" Nhấn Ctrl+C để dừng server.")

@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Không Gian Phân Loại Thông Minh | Raspberry Pi 5 &amp; ESP32</title>
-    <link rel="stylesheet" href="static/css/style.css" />
+    <title>Trạm Phân Loại Thông Minh | 3dshapes-detection.online</title>
+    <link rel="stylesheet" href="static/css/style.css?v=20261206" />
 </head>
 <body>
     <!-- AMBIENT SKY BACKGROUND ORBS -->
@@ -30,7 +30,7 @@
                 </div>
                 <div>
                     <h1>Trạm Phân Loại Thông Minh</h1>
-                    <p class="subtitle">Không gian điều khiển trực quan &bull; Raspberry Pi 5 &amp; ESP32-S3</p>
+                    <p class="subtitle">3dshapes-detection.online &bull; Raspberry Pi 5 &amp; ESP32-S3</p>
                 </div>
             </div>
 
@@ -566,22 +566,22 @@
             <div class="modal-header">
                 <div>
                     <h2 id="server-modal-title">Kết nối Trạm Raspberry Pi 5</h2>
-                    <p class="modal-subtitle">Dán đường dẫn HTTPS Tunnel (localhost.run hoặc Cloudflare) đang chạy trên Pi</p>
+                    <p class="modal-subtitle">Địa chỉ tên miền chính thức của trạm Raspberry Pi 5 (qua Cloudflare Tunnel)</p>
                 </div>
                 <button type="button" id="btn-server-close" class="modal-close" aria-label="Đóng hộp thoại">&times;</button>
             </div>
 
             <div class="form-field">
-                <label for="server-url-input">Địa chỉ máy chủ Pi từ xa</label>
+                <label for="server-url-input">Địa chỉ máy chủ Pi</label>
                 <input
                     type="url"
                     id="server-url-input"
-                    placeholder="https://xxxx.app.lhr.life hoặc https://xxxx.trycloudflare.com"
+                    placeholder="https://3dshapes-detection.online"
                     autocomplete="off"
                     spellcheck="false"
                 />
                 <p class="field-help">
-                    Hệ thống sẽ tự động thiết lập kênh <strong>WebSocket 2 chiều</strong> độ trễ cực thấp tới Pi của bạn.
+                    Bạn cũng có thể truy cập trực tiếp tại <strong>https://3dshapes-detection.online</strong> để đạt tốc độ cao nhất.
                 </p>
             </div>
 
@@ -618,6 +618,6 @@
         </div>
     </div>
 
-    <script src="static/js/app.js"></script>
+    <script src="static/js/app.js?v=20261206"></script>
 </body>
 </html>

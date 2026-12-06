@@ -1,6 +1,6 @@
-# Hệ Thống Phân Loại Vật Thể 3D Tự Động (Raspberry Pi 5 + ESP32-S3 + Smart Web Dashboard)
+# Hệ Thống Phân Loại Vật Thể 3D Tự Động — `3dshapes-detection.online`
 
-Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình **YOLO11n-seg (NCNN)** để nhận diện thời gian thực 3 loại khối 3D (**Cuboid**, **Cube**, **Cylinder**), truyền lệnh qua cáp **USB OTG** xuống **ESP32-S3** điều khiển băng tải PWM và 3 xilanh khí nén đưa vật vào đúng khay hàng, đồng thời cung cấp giao diện **Trạm Phân Loại Thông Minh** (lấy cảm hứng từ các ứng dụng **Nhà thông minh & Dự báo thời tiết**) với độ trễ cực thấp qua **WebSocket 2 chiều (`/api/ws`)**, phản hồi thao tác tức thì (`0 ms Optimistic UI`) và **đăng nhập phân quyền** chặt chẽ.
+Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình **YOLO11n-seg (NCNN)** để nhận diện thời gian thực 3 loại khối 3D (**Cuboid**, **Cube**, **Cylinder**), truyền lệnh qua cáp **USB OTG** xuống **ESP32-S3** điều khiển băng tải PWM và 3 xilanh khí nén đưa vật vào đúng khay hàng, đồng thời vận hành **Web Server tất-cả-trong-một ngay trên Raspberry Pi 5** qua tên miền chính thức **`https://3dshapes-detection.online`** (Cloudflare Tunnel + WebSocket 2 chiều độ trễ cực thấp + Phân quyền bảo mật).
 
 ---
 
@@ -22,26 +22,23 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 
 > *(\*) Vận tốc `m/s` được tính từ hằng số `MAX_SPEED_AT_100_PWM_MS = 0.20` (tức `0.20 m/s` ở 100% PWM). Xem **Mục 7** bên dưới nếu muốn hiệu chỉnh theo số đo thực tế của băng tải.*
 
-### Tối ưu tốc độ giao tiếp Pi $\leftrightarrow$ Web & Giao diện thân thiện
-* **Giao tiếp WebSocket 2 chiều (`/api/ws`) + Optimistic UI (`0 ms`):**
-  * Mọi thao tác gạt công tắc **Băng tải chuyền**, **Mắt thần AI** hay đổi tốc độ đều phản hồi trên giao diện **ngay tức thì (`0 ms`)** và truyền thẳng qua kênh WebSocket đang mở sẵn (loại bỏ hoàn toàn bước chờ `OPTIONS` CORS Preflight và độ trễ gom bộ đệm của Reverse Tunnel), kèm đồng hồ đo độ trễ đường truyền `ms` trực tiếp trên thanh trạng thái.
-  * Tự động nén `gzip` + bộ nhớ đệm `ETag` giúp tải trang qua đường hầm SSH nhanh gấp ~4 lần; tự động chuyển mượt sang **Chunked SSE (`/api/events`)** nếu mạng di động chặn WebSocket.
-* **Góc nhìn Mắt thần AI thời gian thực:**
-  * Ngay khoảnh khắc vật thể vừa lọt vào vùng Camera (`scanning`) và được xác nhận sau `0.35s` (`confirmed`), Raspberry Pi đẩy trạng thái tức thì lên Web để hiển thị hình khối đang nhận diện, độ chính xác `%`, tốc độ xử lý `FPS / ms` và số vật phẩm đang di chuyển trên băng trước cả khi tới khay đẩy.
-* **Giao diện lấy cảm hứng từ Ứng dụng Thời tiết & Nhà thông minh:**
-  * Thẻ khí quyển tổng quan tự động chào theo buổi trong ngày, đổi màu sắc bầu trời dịu nhẹ theo trạng thái vận hành và mô tả tình trạng hệ thống bằng ngôn ngữ tự nhiên, gần gũi.
-  * Hỗ trợ chuyển đổi 1 chạm giữa 2 giao diện kính mờ: **☀️ Bầu trời sáng (Daylight Sky)** và **🌙 Đêm cực quang (Aurora Night)**.
+### Kiến trúc All-in-One trên Raspberry Pi 5 (`https://3dshapes-detection.online`)
+* **Một máy chủ duy nhất — Không cần VPS, không cần mở 2 cửa sổ SSH:**
+  * Toàn bộ giao diện Frontend và Backend (`web/server.py`) chạy trực tiếp trên **Raspberry Pi 5** và được nối thẳng ra tên miền **`https://3dshapes-detection.online`** qua dịch vụ chạy ngầm **Cloudflare Named Tunnel** (trạm trung chuyển sát Việt Nam, ping thực tế chỉ **`~35 – 50 ms`**, có sẵn HTTPS và chống DDoS).
+* **WebSocket 2 chiều (`/api/ws`) + Phản hồi tức thì (`0 ms Optimistic UI`):**
+  * Vì cả Web và API cùng nằm trên `https://3dshapes-detection.online` (**Same-Origin**), trình duyệt **không bao giờ tốn bước chờ `OPTIONS` CORS Preflight**, mọi thao tác gạt công tắc đi thẳng qua kết nối `wss://3dshapes-detection.online/api/ws` trong **1 gói tin duy nhất**.
+* **Góc nhìn Mắt thần AI trực tiếp & Giao diện Nhà thông minh:**
+  * Ngay khi vật thể lọt vào Camera (`scanning`) và xác nhận sau `0.35s` (`confirmed`), Pi đẩy trạng thái tức thì lên Web trước cả khi vật trôi tới xilanh.
+  * Giao diện kính mờ hiện đại lấy cảm hứng từ **Ứng dụng Thời tiết & Nhà thông minh**, hỗ trợ chuyển đổi **☀️ Bầu trời sáng** / **🌙 Đêm cực quang**.
 
-### Phân quyền đăng nhập & các công tắc điều khiển
+### Phân quyền đăng nhập & bảo mật
 | Quyền truy cập | Quyền hạn trên giao diện & API |
 | :--- | :--- |
-| **Người ngoài (`Khách xem` — Chưa đăng nhập)** | **Chỉ được xem trực tiếp**: theo dõi góc nhìn Camera AI trực tiếp, số lượng từng khay hàng, đồng hồ vận tốc (`m/s`), trạng thái cánh tay khí nén 1/2/3 và dòng thời gian hoạt động. Khi chạm vào bất kỳ công tắc nào, hệ thống sẽ nhắc đăng nhập và chặn `401 Unauthorized` tại cả REST API lẫn WebSocket. |
-| **Người vận hành (Đã đăng nhập)** | **Mở khóa toàn bộ công tắc thông minh**:<br>• **Băng tải chuyền (`Chạy` / `Dừng`)**: gạt công tắc khởi động hoặc dừng băng tải an toàn từ xa.<br>• **Mắt thần AI (`Bật AI` / `Tạm nghỉ`)**: tạm dừng nhận diện AI **mà băng tải vẫn chạy bình thường**, hoặc bật lại bất cứ lúc nào.<br>• **Chế độ vận tốc**: chuyển đổi tức thì 3 mức `Êm ái / Tiêu chuẩn / Tăng tốc`.<br>• **Làm mới mẻ**: đặt lại bộ đếm sản lượng về `0` khi bắt đầu mẻ hàng mới. |
+| **Người ngoài (`Khách xem` — Chưa đăng nhập)** | **Chỉ được xem trực tiếp**: theo dõi góc nhìn Camera AI trực tiếp, sản lượng 3 khay, đồng hồ vận tốc (`m/s`), trạng thái cánh tay khí nén 1/2/3 và dòng thời gian. Mọi lệnh điều khiển bị chặn `401 Unauthorized` tại cả REST API lẫn WebSocket. |
+| **Người vận hành (Đã đăng nhập)** | **Toàn quyền điều khiển**:<br>• **Băng tải chuyền (`Chạy` / `Dừng`)**: khởi động hoặc dừng băng tải an toàn từ xa.<br>• **Mắt thần AI (`Bật AI` / `Tạm nghỉ`)**: tạm dừng nhận diện AI **mà băng tải vẫn chạy bình thường**, hoặc bật lại.<br>• **Chế độ vận tốc**: chuyển đổi tức thì 3 mức `Êm ái / Tiêu chuẩn / Tăng tốc`.<br>• **Làm mới mẻ**: đặt lại bộ đếm sản lượng về `0`. |
 
-* **Bảo mật tài khoản (KHÔNG lưu trong mã nguồn Git):**
-  * Toàn bộ kho mã nguồn trên GitHub **không chứa sẵn bất kỳ tài khoản hay mật khẩu mặc định nào**.
-  * Trên Raspberry Pi 5, tài khoản điều khiển được đọc tự động từ **file local ngoài màn hình Desktop**: `~/Desktop/tai_khoan_web.txt` *(chỉ tồn tại cục bộ trên Pi, không bao giờ đẩy lên Git)*.
-  * **Cách tạo hoặc đổi tài khoản/mật khẩu trên Raspberry Pi 5** (có hiệu lực tức thì ngay cả khi chương trình đang chạy, không cần khởi động lại):
+* **Bảo mật tài khoản (KHÔNG lưu trong Git — Token chữ ký HMAC bền vững):**
+  * Tài khoản điều khiển chỉ lưu cục bộ ngoài màn hình Desktop của Pi tại `~/Desktop/tai_khoan_web.txt`:
     ```bash
     cat << 'EOF' > ~/Desktop/tai_khoan_web.txt
     username=<ten_tai_khoan_cua_ban>
@@ -49,7 +46,7 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
     EOF
     chmod 600 ~/Desktop/tai_khoan_web.txt
     ```
-  * *(Tùy chọn nâng cao: Nếu muốn cấp nhiều tài khoản riêng cho nhiều kỹ thuật viên, có thể tạo thêm file `Raspberry_Pi5_Code/web/users.json` hoặc `~/Desktop/tai_khoan_web.json` — đều đã được chặn trong `.gitignore`).*
+  * Phiên đăng nhập dùng chữ ký **HMAC-SHA256** nên **giữ nguyên trạng thái đăng nhập suốt 12 giờ** ngay cả khi bạn F5 tải lại trang hoặc khởi động lại `realtime_detectionv2.py` trên Pi, và lập tức vô hiệu hóa nếu bạn đổi mật khẩu trong file hoặc nhấn **Đăng xuất**.
 
 ---
 
@@ -58,72 +55,82 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 ```text
 3dshapes_detection/
 ├── .github/workflows/
-│   └── deploy-pages.yml           # Tự động build & deploy giao diện Web lên GitHub Pages
+│   └── deploy-pages.yml              # Build bản xem thử Demo tĩnh trên GitHub Pages (dự phòng)
 ├── ESP32_Code/
-│   └── esp32_main.c               # Firmware ESP-IDF cho ESP32-S3 (USB OTG, PWM, 3 cảm biến, 3 xilanh)
-├── Raspberry_Pi5_Code/            # Toàn bộ code đặt trên Raspberry Pi 5 (~/Desktop/3dshapes_detection)
-│   ├── best_ncnn_model/           # Model YOLO11n-seg đã xuất sang định dạng NCNN
-│   ├── pi_esp32_comm.py           # Giao tiếp USB bất đồng bộ + Đẩy sự kiện AI tức thì + Giả lập ESP32
-│   ├── realtime_detectionv2.py    # Chương trình chính: Camera Event-driven + YOLO + ESP32 + Web Server
-│   ├── test_pi_esp32_usb.py       # Công cụ test nhanh lệnh USB & Web bằng bàn phím
-│   └── web/                       # Web Server thời gian thực (Thuần Python chuẩn, không cần cài thư viện ngoài)
-│       ├── server.py              # Backend HTTP + WebSocket 2 chiều (/api/ws) + Chunked SSE + Auth + Gzip
-│       ├── templates/index.html   # Giao diện Trạm Phân Loại Thông Minh (Smart Home & Weather UI)
+│   └── esp32_main.c                  # Firmware ESP-IDF cho ESP32-S3 (USB OTG, PWM, 3 cảm biến, 3 xilanh)
+├── Raspberry_Pi5_Code/               # Toàn bộ code đặt trên Raspberry Pi 5 (~/Desktop/3dshapes_detection)
+│   ├── best_ncnn_model/              # Model YOLO11n-seg đã xuất sang định dạng NCNN
+│   ├── pi_esp32_comm.py              # Giao tiếp USB bất đồng bộ + Đẩy sự kiện AI tức thì + Giả lập ESP32
+│   ├── realtime_detectionv2.py       # Chương trình chính: Camera + YOLO + ESP32 + Web Server cổng 8080
+│   ├── setup_cloudflare_tunnel.sh    # Script cài tự động Cloudflare Tunnel chạy ngầm cho tên miền riêng
+│   ├── test_pi_esp32_usb.py          # Công cụ test nhanh lệnh USB & Web bằng bàn phím
+│   └── web/                          # Web Server thời gian thực (Thuần Python chuẩn)
+│       ├── server.py                 # Backend HTTP + WebSocket (/api/ws) + Chunked SSE + Cloudflare IP/Cache
+│       ├── templates/index.html      # Giao diện Trạm Phân Loại Thông Minh (3dshapes-detection.online)
 │       └── static/
-│           ├── css/style.css      # Thiết kế kính mờ Sáng / Đêm cực quang, tương thích điện thoại & máy tính
-│           └── js/app.js          # Đồng bộ tức thì 0ms (Optimistic UI + WebSocket + Đo độ trễ ms)
-└── README.md                      # Tài liệu hướng dẫn vận hành này
+│           ├── css/style.css         # Thiết kế kính mờ Sáng / Đêm cực quang, tương thích điện thoại & máy tính
+│           └── js/app.js             # Đồng bộ Same-Origin tức thì 0ms (Optimistic UI + WebSocket)
+└── README.md                         # Tài liệu hướng dẫn vận hành này
 ```
 
 ---
 
-## 3. Chế độ 1: Test tại nhà (Chỉ có Raspberry Pi 5 + Camera + Web, KHÔNG cần ESP32)
+## 3. Triển khai chính thức tên miền `https://3dshapes-detection.online` trên Raspberry Pi 5 (Chỉ cài 1 lần đầu!)
 
-Code đã tích hợp sẵn **Chế độ Giả lập ESP32 tự động (`Virtual ESP32`)**. Bạn **không cần sửa bất kỳ dòng code nào** khi test tại nhà không có mạch ESP32 hay băng tải:
-* Khi không tìm thấy cổng USB của ESP32, Pi tự động chuyển sang `VIRTUAL_ESP32`.
-* Ngay khi bạn đưa khối `Cube`, `Cuboid` hoặc `Cylinder` ra trước Camera trên Pi, ô **Góc nhìn Camera AI** trên Web sáng lên tức thì (`Đang quét...` $\rightarrow$ xác nhận sau `0.35s`), sau đó mô phỏng hành trình băng tải (`0.55s`) rồi đón vật vào khay và nhảy số đếm.
-* Khi bạn gạt công tắc hoặc chọn **Êm ái / Tiêu chuẩn / Tăng tốc**, bộ giả lập phản hồi mượt ngay trên đồng hồ `m/s`.
+Sau khi tên miền **`3dshapes-detection.online`** đã báo trạng thái **`Active`** trên Cloudflare, bạn chỉ cần làm **3 bước duy nhất** dưới đây (1 lần đầu tiên). Từ đó về sau, đường hầm sẽ tự động chạy ngầm cùng hệ điều hành của Pi!
 
-### Các bước chạy test tại nhà:
+### Bước 1: Tạo Tunnel và trỏ tên miền trên trang quản trị Cloudflare (2 phút)
 
-**Bước 1: Kết nối vào Raspberry Pi 5** (qua VNC hoặc SSH từ máy tính cùng mạng Wi-Fi):
-```bash
-ssh dvtung@192.168.12.39
-```
-*(Nếu địa chỉ IP của Pi thay đổi, dùng lệnh `hostname -I` trên Pi để xem IP mới. Mẹo giúp Wi-Fi của Pi phản hồi cực nhanh không bị trễ nhịp: chạy thêm `sudo iw dev wlan0 set power_save off`).*
-
-**Bước 2: Kích hoạt môi trường ảo và chạy chương trình chính:**
-```bash
-cd ~/Desktop/3dshapes_detection
-source .venv_ncnn/bin/activate
-python realtime_detectionv2.py
-```
-* Nếu chạy trên **VNC / Màn hình rời**: Cửa sổ camera OpenCV hiện lên (nhấn `q` để thoát).
-* Nếu chạy qua **SSH**: Chương trình tự động chạy chế độ ngầm tối ưu CPU (nhấn `Ctrl + C` để thoát) và in ra:
-  ```text
-  [WEB] Dashboard đang chạy tại: http://192.168.x.x:8080
-  [VIRTUAL ESP32] Không cắm ESP32 -> Tự động bật chế độ Giả lập ESP32 (Test Camera & Web tại nhà).
-  ```
-
-**Bước 3: Mở giao diện Web theo dõi & điều khiển:**
-* Dùng trình duyệt trên máy tính hoặc điện thoại **cùng mạng Wi-Fi**, truy cập thẳng địa chỉ nội bộ để có độ trễ thấp nhất (`~10–15 ms`):
-  ```text
-  http://<IP-cua-Pi>:8080
-  ```
-  *(Ví dụ: `http://192.168.12.39:8080`)*
-* Nhấn nút **Đăng nhập** (nhập tài khoản trong `~/Desktop/tai_khoan_web.txt` trên Pi) để gạt công tắc **Băng tải chuyền**, **Mắt thần AI**, chọn **Êm ái / Tiêu chuẩn / Tăng tốc** và **Làm mới mẻ**.
-
-> **Mẹo:** Nếu muốn xem thử giao diện Web ngay trên Pi hoặc máy tính mà **không cần bật Camera**, chỉ cần chạy:
-> ```bash
-> cd ~/Desktop/3dshapes_detection
-> ./.venv_ncnn/bin/python web/server.py --demo
-> ```
+1. Mở trang **`https://one.dash.cloudflare.com`** (đăng nhập bằng tài khoản Cloudflare của bạn).
+   *(Nếu lần đầu vào Zero Trust và Cloudflare hỏi chọn gói, chọn gói **Free $0**).*
+2. Ở menu cột trái, vào mục **Networks** $\rightarrow$ **Tunnels** $\rightarrow$ nhấn nút **Create a tunnel**.
+3. Chọn loại **Cloudflared** $\rightarrow$ nhấn **Next** $\rightarrow$ đặt tên tunnel là `pi5-3dshapes` $\rightarrow$ nhấn **Save tunnel**.
+4. Tại màn hình **Install and run a connector**, nhìn xuống khung lệnh cài đặt, bạn sẽ thấy một chuỗi Token dài nằm sau chữ `service install` (dạng `eyJhIjoi...`). **Copy riêng chuỗi Token dài đó** *(giữ bí mật, chỉ dùng ở Bước 2 bên dưới)*.
+5. Bấm **Next** sang tab **Public Hostname** (hoặc **Route Tunnel**), điền như sau để gắn tên miền chính thức vào cổng `8080` của Pi:
+   * **Subdomain:** *(để trống)*
+   * **Domain:** chọn **`3dshapes-detection.online`**
+   * **Service Type:** chọn **`HTTP`**
+   * **URL:** gõ **`127.0.0.1:8080`**
+   * Nhấn **Save tunnel**!
+   *(Tùy chọn: Bạn có thể bấm **Add a public hostname** thêm 1 dòng nữa với Subdomain là `www`, Domain `3dshapes-detection.online` $\rightarrow$ `HTTP` `127.0.0.1:8080` để ai gõ có `www` cũng vào được).*
 
 ---
 
-## 4. Chế độ 2: Chạy hoàn chỉnh toàn hệ thống (Pi 5 + ESP32-S3 + Băng tải + Xilanh)
+### Bước 2: Chép code mới & Cài dịch vụ Tunnel chạy ngầm vĩnh viễn trên Raspberry Pi 5
 
-### Bước 1: Kiểm tra sơ đồ đấu nối chân trên ESP32-S3
+1. Từ cửa sổ PowerShell trên máy tính Windows (tại thư mục `3dshapes_detection`), đồng bộ bộ code mới nhất sang Raspberry Pi 5:
+   ```powershell
+   scp -r Raspberry_Pi5_Code/pi_esp32_comm.py Raspberry_Pi5_Code/realtime_detectionv2.py Raspberry_Pi5_Code/setup_cloudflare_tunnel.sh Raspberry_Pi5_Code/test_pi_esp32_usb.py Raspberry_Pi5_Code/web dvtung@192.168.12.39:~/Desktop/3dshapes_detection/
+   ```
+2. Qua cửa sổ **SSH vào Raspberry Pi 5**, chạy script cài đặt tự động kèm chuỗi Token vừa copy ở Bước 1:
+   ```bash
+   cd ~/Desktop/3dshapes_detection
+   sed -i 's/\r$//' setup_cloudflare_tunnel.sh
+   bash setup_cloudflare_tunnel.sh <DAN_CHUOI_TOKEN_CLOUDFLARE_VAO_DAY>
+   ```
+   Script sẽ tự động tắt chế độ ngủ Wi-Fi của Pi, cài `cloudflared` chuẩn `arm64` và đăng ký dịch vụ chạy ngầm tự khởi động mỗi khi bật nguồn Pi!
+
+---
+
+### Bước 3: Vận hành hằng ngày (Chỉ cần ĐÚNG 1 cửa sổ SSH!)
+
+Từ bây giờ trở đi, mỗi lần vận hành hệ thống bạn **không bao giờ phải mở cửa sổ PowerShell thứ 2 nữa**:
+
+1. Chỉ cần mở **1 cửa sổ SSH duy nhất** vào Pi và chạy chương trình nhận diện chính:
+   ```bash
+   cd ~/Desktop/3dshapes_detection
+   source .venv_ncnn/bin/activate
+   python realtime_detectionv2.py
+   ```
+2. Mở trình duyệt trên bất kỳ điện thoại (4G/5G) hay máy tính nào ở bất cứ đâu và truy cập thẳng:
+   * **Qua Internet toàn cầu:** **`https://3dshapes-detection.online`**
+   * **Hoặc nội bộ cùng Wi-Fi:** `http://192.168.12.39:8080`
+
+---
+
+## 4. Sơ đồ đấu nối & Nạp code ESP32-S3
+
+### Bảng chân kết nối trên ESP32-S3
 
 | Thiết bị ngoại vi | Chân ESP32-S3 | Mô tả hoạt động |
 | :--- | :---: | :--- |
@@ -138,126 +145,51 @@ python realtime_detectionv2.py
 | **Điều xung PWM Động cơ** | `GPIO 47` | Xung MCPWM tần số `20 kHz` điều tốc êm ái |
 | **Cổng truyền dữ liệu với Pi** | **Cổng `USB` (OTG)** | Cắm cáp dữ liệu USB từ cổng **USB OTG** của ESP32-S3 sang cổng USB của Pi 5 |
 
----
-
-### Bước 2: Build và nạp code xuống ESP32-S3
-
-1. Copy nội dung file `ESP32_Code/esp32_main.c` đè vào file `main/main.c` trong project **ESP-IDF** của bạn.
-2. Cắm cáp nạp vào ESP32-S3, mở **ESP-IDF PowerShell / Terminal** và chạy:
-   ```bash
-   idf.py set-target esp32s3
-   idf.py build
-   idf.py -p COMx flash
-   ```
-   *(Thay `COMx` bằng cổng COM của ESP32-S3 trên Windows, ví dụ `COM5`).*
+### Build và nạp firmware ESP32-S3
+Copy `ESP32_Code/esp32_main.c` vào `main/main.c` trong project ESP-IDF rồi chạy:
+```bash
+idf.py set-target esp32s3
+idf.py build
+idf.py -p COMx flash
+```
+*(Nếu không cắm ESP32-S3, chương trình trên Pi sẽ tự động bật chế độ giả lập `VIRTUAL_ESP32` để bạn vẫn test được toàn bộ Camera AI và giao diện Web tại nhà).*
 
 ---
 
-### Bước 3: Kết nối ESP32-S3 với Raspberry Pi 5 & Khởi chạy
-
-1. Cấp nguồn cho hệ thống băng tải, cảm biến, van khí nén và cắm cáp USB từ cổng **USB (OTG)** trên ESP32-S3 sang cổng USB của **Raspberry Pi 5** (kiểm tra bằng `ls /dev/ttyACM*` thấy `/dev/ttyACM0`).
-2. Chạy chương trình chính trên Raspberry Pi 5:
-   ```bash
-   sudo iw dev wlan0 set power_save off
-   cd ~/Desktop/3dshapes_detection
-   source .venv_ncnn/bin/activate
-   python realtime_detectionv2.py
-   ```
-   Terminal sẽ báo:
-   ```text
-   [WEB] Dashboard đang chạy tại: http://192.168.x.x:8080
-   [USB] Connected to ESP32 on /dev/ttyACM0
-   ```
-3. Nhấn **nút START (`GPIO 6`)** trên tủ điện **hoặc** đăng nhập trên Web Dashboard và gạt công tắc **Băng tải chuyền** để bắt đầu vận hành ở mức **Tiêu chuẩn (`65% PWM`)**.
-
----
-
-## 5. Triển khai Web lên GitHub Pages & Điều khiển từ xa qua Internet
-
-Dự án tích hợp sẵn workflow GitHub Actions (`.github/workflows/deploy-pages.yml`) tự động cập nhật giao diện Web lên **GitHub Pages** mỗi khi `git push` lên nhánh `main` (hoặc khi nhấn **Run workflow** trong tab **Actions**):
-* Địa chỉ GitHub Pages: `https://dvtung0611.github.io/3dshapes-detection/`
-
-### 2 chế độ hoạt động trên GitHub Pages
-
-* **Chế độ A — Trải nghiệm Demo trực quan ngay trên trình duyệt (Mặc định khi chưa gắn link Pi):**
-  * Hiển thị nhãn **`Chế độ Demo`**, tự động mô phỏng chu trình Camera AI phát hiện vật $\rightarrow$ xác nhận độ tin cậy $\rightarrow$ cánh tay khí nén đón vật vào khay.
-  * Nhấn **Đăng nhập** để mở khóa thử toàn bộ công tắc **Băng tải chuyền**, **Mắt thần AI**, **Êm ái / Tiêu chuẩn / Tăng tốc**, đổi giao diện **Sáng / Đêm** và **Làm mới mẻ** ngay trên trình duyệt.
-
-* **Chế độ B — Kết nối điều khiển Raspberry Pi 5 thật từ xa qua Internet (4G / khác mạng Wi-Fi):**
-  > **Mẹo chọn đường kết nối nhanh nhất:**
-  > * Nếu điện thoại/laptop đang bắt **cùng mạng Wi-Fi** với Pi: hãy mở trực tiếp `http://<IP-cua-Pi>:8080` để đạt độ trễ nội bộ chỉ **`~10–18 ms`**.
-  > * Khi điều khiển từ **mạng khác / 4G**, mở 2 cửa sổ SSH vào Pi như sau:
-
-  1. **Cửa sổ SSH 1 — Chạy chương trình chính & Web Server cổng `8080`:**
-     ```bash
-     sudo iw dev wlan0 set power_save off
-     cd ~/Desktop/3dshapes_detection
-     source .venv_ncnn/bin/activate
-     python realtime_detectionv2.py
-     ```
-  2. **Cửa sổ SSH 2 — Mở đường hầm HTTPS công khai (chọn 1 trong 2 cách):**
-     * **Cách 1 — Dùng `cloudflared` (Ưu tiên nếu mạng không báo lỗi `429`, vì máy chủ Cloudflare đặt gần Việt Nam cho độ trễ chỉ `~35–40 ms`):**
-       *(Cài đặt lần đầu nếu chưa có: `curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64.deb -o cloudflared.deb && sudo dpkg -i cloudflared.deb`)*
-       ```bash
-       mv ~/.cloudflared/config.yml ~/.cloudflared/config.yml.bak 2>/dev/null
-       cloudflared tunnel --url http://127.0.0.1:8080 --protocol http2 --no-autoupdate 2>&1 | tee /tmp/cf.log | grep --line-buffered -E "https://[-a-z0-9]+\.trycloudflare\.com|429|ERR"
-       ```
-     * **Cách 2 — Dùng `localhost.run` qua SSH có sẵn (Luôn chạy được ngay không cần cài đặt, không lo lỗi `429`; có thêm cờ `-o IPQoS=lowdelay` để tối ưu độ phản hồi Wi-Fi):**
-       ```bash
-       ssh -T -o IPQoS=lowdelay -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=20 -R 80:127.0.0.1:8080 nokey@localhost.run | grep --line-buffered -E "https://[a-z0-9.-]+\.lhr\.life"
-       ```
-  3. **Ghép nối trên giao diện Web:**
-     * Mở `https://dvtung0611.github.io/3dshapes-detection/` (hoặc mở thẳng đường dẫn `https://xxxx.trycloudflare.com` / `https://xxxx.app.lhr.life` vừa nhận được!).
-     * Nếu mở từ GitHub Pages: nhấn nút **"Kết nối Pi thật"** trên thanh đầu trang $\rightarrow$ dán đường dẫn HTTPS vừa nhận được vào hộp thoại $\rightarrow$ nhấn **"Kết nối ngay"**. Hệ thống sẽ tự động thiết lập kênh **WebSocket 2 chiều** và hiển thị độ trễ `ms` trực tiếp!
-     * *(Muốn quay về chế độ mô phỏng trên GitHub Pages: nhấn **"Đổi trạm Pi"** $\rightarrow$ nhấn **"Chạy Demo mô phỏng"**).*
-
-> **Lưu ý khi làm việc với Git trên repo này:**
-> * Kho GitHub `dvtung0611/3dshapes-detection` sử dụng chuẩn băm **`SHA-256`** (`object-format=sha256`). Khi `git clone` (với Git $\ge$ 2.42), Git sẽ tự động nhận diện chuẩn `sha256`. Nếu khởi tạo thủ công thư mục mới bằng `git init`, cần thêm cờ `git init --object-format=sha256 -b main`.
-
----
-
-## 6. Tóm tắt giao thức USB, WebSocket & REST API
+## 5. Tóm tắt giao thức USB, WebSocket & REST API
 
 ### Giao thức USB giữa Raspberry Pi 5 và ESP32-S3
-* **Từ Raspberry Pi 5 gửi xuống ESP32-S3:**
-  * Báo phát hiện vật mới: `{"event":"new_object","class_id":"0"}` (`"0"`=Cuboid, `"1"`=Cube, `"2"`=Cylinder)
-  * Đổi mức tốc độ băng tải: `{"event":"set_speed","level":"fast","speed":80}` (`slow`=50, `medium`=65, `fast`=80)
-  * Chạy / dừng băng tải từ xa: `{"event":"set_state","running":true}` hoặc `{"event":"set_state","running":false}`
-* **Từ ESP32-S3 phản hồi lên Raspberry Pi 5:**
-  * Xác nhận lệnh nhận được: `ACK:<chuỗi_json>`
-  * Xác nhận xilanh vừa đẩy vật vào khay: `xilanh1:y, xilanh2:n, xilanh3:n, class_id:0`
-  * Cập nhật tốc độ băng tải định kỳ: `{"event":"telemetry","speed":65.0,"target_speed":65,"mode":"automatic","running":true}`
+* **Pi 5 $\rightarrow$ ESP32-S3:**
+  * Phát hiện vật mới: `{"event":"new_object","class_id":"0"}` (`"0"`=Cuboid, `"1"`=Cube, `"2"`=Cylinder)
+  * Đổi tốc độ băng tải: `{"event":"set_speed","level":"fast","speed":80}` (`slow`=50, `medium`=65, `fast`=80)
+  * Chạy / dừng băng tải: `{"event":"set_state","running":true | false}`
+* **ESP32-S3 $\rightarrow$ Pi 5:**
+  * Xác nhận lệnh: `ACK:<chuỗi_json>`
+  * Phản hồi xilanh đẩy vật: `xilanh1:y, xilanh2:n, xilanh3:n, class_id:0`
+  * Bản tin tốc độ định kỳ: `{"event":"telemetry","speed":65.0,"target_speed":65,"mode":"automatic","running":true}`
 
-### Các kênh thời gian thực & REST API của Web Server (`web/server.py`)
-* **Thời gian thực & Công khai (Ai cũng xem được):**
-  * `GET /api/ws` — Kênh **WebSocket 2 chiều** độ trễ cực thấp (nhận trạng thái tức thì, đo ping `ms`, gửi lệnh điều khiển có kiểm tra token mà không tốn bắt tay HTTP/CORS).
-  * `GET /api/events` — Luồng **Chunked Server-Sent Events (SSE)** chống gom bộ đệm qua Reverse Tunnel.
-  * `GET /api/status` — Trạng thái tổng hợp hiện tại (sản lượng, góc nhìn Camera AI trực tiếp, băng tải, xilanh, dòng thời gian).
-  * `GET /api/auth/me` — Kiểm tra phiên đăng nhập hiện tại.
-  * `POST /api/login` / `POST /api/logout` — Đăng nhập & đăng xuất phiên điều khiển.
-* **Yêu cầu xác thực (trả `401 Unauthorized` nếu chưa đăng nhập):**
-  * `POST /api/conveyor` — Chạy / dừng băng tải (`{"running": true | false}`).
-  * `POST /api/detection` — Bật / tạm nghỉ nhận diện AI độc lập (`{"enabled": true | false}`).
-  * `POST /api/speed` — Đổi chế độ tốc độ băng tải (`{"level": "slow" | "medium" | "fast"}`).
-  * `POST /api/reset` — Làm mới bộ đếm sản lượng về `0`.
+### Các kênh thời gian thực & API trên `https://3dshapes-detection.online`
+* **Công khai (Xem trực tiếp):**
+  * `GET /api/ws` (`wss://3dshapes-detection.online/api/ws`) — Kênh **WebSocket 2 chiều** chính (cập nhật trạng thái tức thì, đo ping `ms` và nhận lệnh điều khiển tốc độ cao).
+  * `GET /api/events` — Luồng **Chunked SSE** dự phòng.
+  * `GET /api/status` — Ảnh chụp trạng thái tổng hợp hiện tại.
+  * `GET /api/auth/me`, `POST /api/login`, `POST /api/logout` — Quản lý phiên đăng nhập HMAC.
+* **Yêu cầu xác thực (`401 Unauthorized` nếu chưa đăng nhập):**
+  * `POST /api/conveyor`, `POST /api/detection`, `POST /api/speed`, `POST /api/reset`.
 
 ---
 
-## 7. Hiệu chỉnh thông số thực tế & Xử lý lỗi thường gặp
+## 6. Xử lý lỗi thường gặp & Tùy chọn nâng cao
 
-* **Đồng bộ code mới từ máy tính Windows sang Raspberry Pi 5 qua SSH (`scp`):**
-  Tại thư mục gốc `3dshapes_detection` trên PowerShell Windows, chạy lệnh sau rồi nhập mật khẩu của Pi:
-  ```powershell
-  scp -r Raspberry_Pi5_Code/pi_esp32_comm.py Raspberry_Pi5_Code/realtime_detectionv2.py Raspberry_Pi5_Code/test_pi_esp32_usb.py Raspberry_Pi5_Code/web dvtung@192.168.12.39:~/Desktop/3dshapes_detection/
-  ```
-* **Tối ưu phản hồi Wi-Fi trên Raspberry Pi 5:**
-  Mặc định chip Wi-Fi của Pi bật chế độ tiết kiệm điện khiến gói tin nội bộ đôi khi trễ thêm 50–100 ms. Tắt bằng lệnh:
+* **Mở `https://3dshapes-detection.online` báo lỗi `Error 1033` hoặc `502 Bad Gateway`:**
+  * Lỗi `502 Bad Gateway`: Đường hầm Cloudflare đã thông tới Pi, nhưng bạn **chưa bật `python realtime_detectionv2.py`** (hoặc `python web/server.py --demo`) ở cổng `8080` trên Pi. Chỉ cần chạy chương trình lên là vào được ngay!
+  * Lỗi `1033 Argo Tunnel error`: Pi đang tắt nguồn hoặc dịch vụ `cloudflared` chưa bật (`sudo systemctl restart cloudflared`).
+* **Kiểm tra trạng thái đường hầm chạy ngầm trên Pi:**
   ```bash
-  sudo iw dev wlan0 set power_save off
+  sudo systemctl status cloudflared --no-pager
   ```
-* **Hiệu chỉnh đơn vị `m/s` sát thực tế băng tải:**
-  Đo quãng đường vật đi được trên băng tải trong 5 giây ở mức `Medium (65% PWM)` để suy ra vận tốc ở 100% PWM, sau đó sửa hằng số `MAX_SPEED_AT_100_PWM_MS` trong `pi_esp32_comm.py` và `web/server.py`.
-* **Hiệu chỉnh thời điểm xilanh đẩy vật:**
-  Chỉnh 2 hằng số `position_delay_1` (cảm biến 1 $\rightarrow$ xilanh 1) và `position_delay` (cảm biến 2, 3 $\rightarrow$ xilanh 2, 3) ở đầu file `ESP32_Code/esp32_main.c`.
-* **Lỗi `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` khi `ssh` hoặc `scp` vào Pi:**
-  Xóa khóa SSH cũ trên Windows bằng lệnh `ssh-keygen -R 192.168.12.39` rồi kết nối lại.
+* **Hiệu chỉnh đơn vị `m/s` hoặc thời gian trễ xilanh:**
+  * Sửa `MAX_SPEED_AT_100_PWM_MS` trong `pi_esp32_comm.py` và `web/server.py` để khớp vận tốc thực của băng tải.
+  * Sửa `position_delay_1` và `position_delay` ở đầu file `ESP32_Code/esp32_main.c` để căn chỉnh đúng tâm vật khi đẩy.
+* **Bản Demo dự phòng trên GitHub Pages:**
+  Trang `https://dvtung0611.github.io/3dshapes-detection/` vẫn được giữ làm bản mô phỏng tĩnh trên trình duyệt khi bạn tắt nguồn Raspberry Pi.

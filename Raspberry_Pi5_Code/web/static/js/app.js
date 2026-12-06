@@ -33,6 +33,7 @@
     };
     const DEMO_MAX_SPEED_MS = 0.20;
 
+    const OFFICIAL_PI_DOMAIN = "https://3dshapes-detection.online";
     const STORAGE_API_KEY = "pi_dashboard_api_base";
     const STORAGE_TOKEN_KEY = "pi_dashboard_auth_token";
     const STORAGE_AUTH_SESSION_KEY = "pi_dashboard_auth_session";
@@ -87,6 +88,20 @@
         const queryApi = params.get("api");
         const queryDemo = params.get("demo") === "1";
 
+        const isStaticHost =
+            /\.github\.io$/i.test(window.location.hostname) ||
+            window.location.protocol === "file:";
+
+        // Khi mở trực tiếp trên Raspberry Pi (3dshapes-detection.online hoặc IP LAN),
+        // luôn giao tiếp trực tiếp Same-Origin (không dùng lại link tunnel cũ trong localStorage)!
+        if (!isStaticHost && queryApi === null) {
+            return {
+                apiBase: "",
+                isStaticHost: false,
+                demoMode: queryDemo,
+            };
+        }
+
         let savedApi = "";
         try {
             savedApi = localStorage.getItem(STORAGE_API_KEY) || "";
@@ -107,10 +122,6 @@
                 } catch (_e) {}
             }
         }
-
-        const isStaticHost =
-            /\.github\.io$/i.test(window.location.hostname) ||
-            window.location.protocol === "file:";
 
         return {
             apiBase: normalizeBaseUrl(savedApi),
@@ -2002,7 +2013,7 @@
         }
         els.btnServerCfg.addEventListener("click", function () {
             if (els.serverUrlInput) {
-                els.serverUrlInput.value = runtimeCfg.apiBase || "";
+                els.serverUrlInput.value = runtimeCfg.apiBase || OFFICIAL_PI_DOMAIN;
             }
             openModal(els.serverModal, els.serverUrlInput);
         });
