@@ -1,5 +1,5 @@
-# server.py - Backend Web Server thời gian thực (WebSocket + Chunked SSE + REST API)
-# cho Hệ Thống Phân Loại Vật Thể 3D trên Raspberry Pi 5 (Không cần cài thêm thư viện ngoài)
+# server.py - Realtime web server backend (WebSocket + Chunked SSE + REST API)
+# for the 3D Shape Sorting System on Raspberry Pi 5 (no third-party libraries required)
 
 import argparse
 import atexit
@@ -66,9 +66,9 @@ DEFAULT_PORT = 8080
 PUBLIC_DOMAIN_URL = os.environ.get("WEB_PUBLIC_URL", "https://3dshapes-detection.online")
 ESP32_STALE_SECONDS = 5.0
 
-# Không lưu cứng tài khoản/mật khẩu trong mã nguồn Git.
-# Tài khoản được đọc tự động từ file local trên Desktop của Pi (~/Desktop/tai_khoan_web.txt),
-# hoặc qua biến môi trường WEB_ADMIN_USER / WEB_ADMIN_PASS, hoặc cờ dòng lệnh.
+# Credentials are never hard-coded in Git.
+# They are read automatically from a local file on the Pi Desktop (~/Desktop/tai_khoan_web.txt),
+# or from the WEB_ADMIN_USER / WEB_ADMIN_PASS environment variables, or from CLI flags.
 ENV_ADMIN_USER = os.environ.get("WEB_ADMIN_USER")
 ENV_ADMIN_PASS = os.environ.get("WEB_ADMIN_PASS")
 ENV_AUTH_FILE = os.environ.get("WEB_AUTH_FILE")
@@ -80,11 +80,11 @@ PBKDF2_ITERATIONS = 120_000
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 SSE_PREAMBLE = (": stream-open " + ("." * 2048) + "\nretry: 1200\n\n").encode("ascii")
 
-# 3 mức tốc độ băng tải cố định (% PWM) và hệ số quy đổi m/s
+# Three fixed conveyor speed levels (% PWM) and the m/s conversion factor
 SPEED_PRESETS = {
-    "slow": 50,
-    "medium": 65,
-    "fast": 80,
+    "slow": 30,
+    "medium": 60,
+    "fast": 90,
 }
 MAX_SPEED_AT_100_PWM_MS = 0.20
 
@@ -101,7 +101,7 @@ def level_from_pwm(pwm_percent):
 
 
 def get_local_ip():
-    """Lấy địa chỉ IP mạng LAN của Raspberry Pi để truy cập từ xa."""
+    """Get the LAN IP address of the Raspberry Pi for remote access."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.connect(("8.8.8.8", 80))
@@ -142,7 +142,7 @@ def _ws_encode_frame(payload_bytes, opcode=0x1):
 
 
 def _ws_read_message(rfile):
-    """Đọc 1 thông điệp WebSocket hoàn chỉnh (hỗ trợ cả frame phân mảnh)."""
+    """Read one complete WebSocket message (fragmented frames supported)."""
     fragments = []
     msg_opcode = None
 
@@ -200,7 +200,7 @@ def _ws_read_message(rfile):
 # ==================================================
 
 class StaticAssetCache:
-    """Bộ nhớ đệm nén Gzip + ETag trong RAM giúp tải giao diện qua SSH Tunnel cực nhanh."""
+    """In-RAM Gzip + ETag response cache that makes the UI load fast through an SSH tunnel."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -267,12 +267,12 @@ SHAPE_TO_CYLINDER = {"Cuboid": 1, "Cube": 3, "Cylinder": 2}
 
 class SnapshotManager:
     """
-    Quản lý thư mục riêng lưu ảnh chụp vật thể (snapshots/) trên Raspberry Pi 5:
-    - Tự động tạo thư mục snapshots/ nếu chưa có.
-    - Giữ tối đa 10.000 bức ảnh (FIFO O(1)): vượt quá 10.000 tự động xóa từ ảnh cũ nhất.
-    - Lưu đầy đủ metadata từng bức ảnh để hiển thị toàn bộ danh sách ảnh & log trên Web.
-    - Xóa sạch toàn bộ ảnh trong thư mục khi người vận hành bấm 'Làm mới mẻ' (/api/reset).
-    - Bộ đệm RAM cho 16 ảnh mới nhất giúp đẩy lên Web tức thì không tốn lượt đọc thẻ nhớ.
+    Manages the dedicated object-snapshot folder (snapshots/) on the Raspberry Pi 5:
+    - Creates snapshots/ automatically if missing.
+    - Keeps at most 10,000 images (O(1) FIFO): beyond 10,000 the oldest image is deleted.
+    - Stores full metadata per image to show the whole snapshot list and log on the web UI.
+    - Clears the folder when the operator presses "Reset" (/api/reset).
+    - Keeps the 16 newest images in RAM so they reach the web UI without touching the SD card.
     """
 
     _FNAME_PATTERN = re.compile(
@@ -436,7 +436,7 @@ class SnapshotManager:
             try:
                 target_path.write_bytes(raw_bytes)
             except OSError as err:
-                print(f"[SNAPSHOT ERROR] Không thể lưu ảnh {target_path}: {err}")
+                print(f"[SNAPSHOT ERROR] Could not save image {target_path}: {err}")
                 return None
 
             self._files.append(filename)
@@ -529,11 +529,11 @@ class SnapshotManager:
                     pass
             else:
                 self.snapshots_dir.mkdir(parents=True, exist_ok=True)
-        print(f"[SNAPSHOT] Đã xóa sạch {removed} ảnh trong thư mục {self.snapshots_dir}")
+        print(f"[SNAPSHOT] Cleared {removed} images in {self.snapshots_dir}")
         return removed
 
     def reset_memory_state(self):
-        """Đồng bộ làm sạch bộ nhớ đệm trên tiến trình Camera khi chạy chế độ cầu nối 2 tiến trình."""
+        """Invalidate the camera process cache when running in two-process bridge mode."""
         with self._lock:
             self._files.clear()
             self._meta.clear()
@@ -576,8 +576,8 @@ class SnapshotManager:
 
     def sync_external_url(self, snap_url, **meta_updates):
         """
-        Kiểm tra tính hợp lệ của đường dẫn /snapshots/<filename> và đồng bộ danh sách FIFO
-        khi ảnh được ghi từ tiến trình Camera cầu nối (hoặc chặn ảnh đã bị xóa do bấm 'Làm mới mẻ').
+        Validate the /snapshots/<filename> path and sync the FIFO list when images are
+        written by the bridge camera process (or reject images removed by Reset).
         """
         u = str(snap_url or "").strip()
         if not u.startswith("/snapshots/"):
@@ -630,7 +630,7 @@ class SnapshotManager:
         return result
 
     def inspect_existing_by_shape(self, valid_shapes=("Cuboid", "Cube", "Cylinder")):
-        """Đọc lại toàn bộ ảnh & ảnh mới nhất theo từng loại hình khối từ thư mục snapshots/ khi khởi động."""
+        """Reload all images and the latest image per shape from snapshots/ at startup."""
         valid_set = set(valid_shapes)
         latest_overall = None
         latest_by_shape = {s: None for s in valid_shapes}
@@ -665,7 +665,7 @@ snapshot_manager = SnapshotManager()
 # ==================================================
 
 class AuthManager:
-    """Quản lý đăng nhập từ file local trên Pi với Token chữ ký HMAC bền vững (giữ phiên ngay cả khi khởi động lại Pi script)."""
+    """Login management from a local file on the Pi with HMAC-signed tokens (sessions survive script restarts)."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -702,8 +702,8 @@ class AuthManager:
         pw_clean = self._strip_optional_quotes(password)
         if not pw_clean:
             return False
-        # Salt cố định theo máy + tên tài khoản để chữ ký HMAC vẫn hợp lệ khi khởi động lại server Python,
-        # nhưng lập tức vô hiệu hóa token cũ nếu người dùng đổi mật khẩu trong file tai_khoan_web.txt
+        # Per-machine + per-username salt keeps the HMAC signature valid across Python restarts,
+        # but immediately invalidates old tokens if the password in tai_khoan_web.txt changes
         salt = hashlib.sha256(
             f"pi3d-auth-v2:{self._host_tag}:{uname}".encode("utf-8")
         ).digest()[:16]
@@ -816,7 +816,7 @@ class AuthManager:
             if self._register_user_unlocked(u_part, p_part, role="admin"):
                 added += 1
 
-        # Hỗ trợ định dạng tối giản 2 dòng (Dòng 1: tài khoản, Dòng 2: mật khẩu)
+        # Also supports the minimal 2-line format (line 1: username, line 2: password)
         if added == 0 and len(lines) == 2 and "=" not in lines[0] and ":" not in lines[0]:
             if self._register_user_unlocked(lines[0], lines[1], role="admin"):
                 added += 1
@@ -827,7 +827,7 @@ class AuthManager:
         self._users.clear()
         self._loaded_sources = []
 
-        # 1. Nạp từ file local trên Desktop Pi (~/Desktop/tai_khoan_web.txt, ...)
+        # 1. Load from the local file on the Pi Desktop (~/Desktop/tai_khoan_web.txt, ...)
         for file_path in self._candidate_files_unlocked():
             if not file_path.is_file():
                 continue
@@ -836,9 +836,9 @@ class AuthManager:
                 if added > 0:
                     self._loaded_sources.append(str(file_path))
             except Exception as err:
-                print(f"[AUTH WARN] Không thể đọc file tài khoản {file_path}: {err}")
+                print(f"[AUTH WARN] Could not read credentials file {file_path}: {err}")
 
-        # 2. Nạp từ biến môi trường hoặc cờ dòng lệnh (nếu người dùng truyền trực tiếp)
+        # 2. Load from environment variables or CLI flags (if passed directly)
         cli_or_env_user = self._override_user if self._override_user else ENV_ADMIN_USER
         cli_or_env_pass = (
             self._override_pass if self._override_pass is not None else ENV_ADMIN_PASS
@@ -871,11 +871,11 @@ class AuthManager:
             count = len(self._users)
             if count > 0:
                 sources_str = ", ".join(self._loaded_sources)
-                return f"Đã nạp {count} tài khoản điều khiển từ: {sources_str}"
+                return f"Loaded {count} control account(s) from: {sources_str}"
             target_path = self._custom_auth_file or DESKTOP_AUTH_TXT
             return (
-                f"CHƯA CẤU HÌNH TÀI KHOẢN (Hãy tạo file {target_path} "
-                f"gồm 2 dòng username=... và password=...)"
+                f"NO ACCOUNT CONFIGURED (create {target_path} "
+                f"with two lines: username=... and password=...)"
             )
 
     def _cleanup_unlocked(self, now):
@@ -966,7 +966,7 @@ class AuthManager:
                 target_path = self._custom_auth_file or DESKTOP_AUTH_TXT
                 return (
                     None,
-                    f"Raspberry Pi chưa có file tài khoản local ({target_path}). Hãy tạo file này trên Desktop của Pi.",
+                    f"The Raspberry Pi has no local credentials file ({target_path}). Create it on the Pi Desktop.",
                     HTTPStatus.SERVICE_UNAVAILABLE,
                 )
 
@@ -974,7 +974,7 @@ class AuthManager:
             if attempts and len(attempts) >= LOGIN_MAX_FAILURES:
                 return (
                     None,
-                    "Nhập sai quá nhiều lần. Vui lòng đợi 1 phút rồi thử lại.",
+                    "Too many failed attempts. Please wait 1 minute and try again.",
                     HTTPStatus.TOO_MANY_REQUESTS,
                 )
 
@@ -990,7 +990,7 @@ class AuthManager:
                 self._failed_attempts[client_ip].append(now)
                 return (
                     None,
-                    "Sai tài khoản hoặc mật khẩu",
+                    "Invalid username or password",
                     HTTPStatus.UNAUTHORIZED,
                 )
 
@@ -1049,7 +1049,7 @@ class AuthManager:
 # ==================================================
 
 class SystemStateStore:
-    """Lưu trữ trạng thái thời gian thực (Thread-safe), khử nhiễu gói tin và phát sự kiện tức thì."""
+    """Thread-safe realtime state store with packet debouncing and instant event broadcast."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -1105,7 +1105,10 @@ class SystemStateStore:
             "last_snapshot_confidence": None,
             "last_snapshot_at": None,
             "last_snapshot_time": None,
+            "object_id": None,
+            "active_objects": [],
         }
+        self._counted_object_ids = set()
         self._shape_snapshots = {
             "Cuboid": None,
             "Cube": None,
@@ -1138,13 +1141,13 @@ class SystemStateStore:
         self._pending_bridge_detection_enabled = None
         self._pending_bridge_reset = False
 
-        # Chống nhấp nháy trạng thái khi lệnh điều khiển vừa gửi xuống ESP32 nhưng gói telemetry cũ đang trên đường về
+        # Prevent state flicker when a control command was just sent but stale telemetry is still in flight
         self._cmd_running_until = 0.0
         self._cmd_running_target = None
         self._cmd_speed_until = 0.0
         self._cmd_speed_target = None
 
-        # Khử trùng lặp gói telemetry định kỳ không đổi để giải phóng băng thông SSH Tunnel
+        # Drop duplicate unchanged periodic telemetry to save SSH tunnel bandwidth
         self._last_tel_sig = None
         self._last_tel_broadcast_at = 0.0
 
@@ -1254,7 +1257,7 @@ class SystemStateStore:
 
                 self._events.appendleft(evt)
 
-        # Khôi phục tự động log cho toàn bộ các file ảnh có sẵn trong snapshots/ chưa có trong lịch sử log
+        # Rebuild log entries for snapshot files on disk that are missing from the event history
         backfilled = []
         for rec in all_snaps:
             sh = rec.get("shape") or "Object"
@@ -1354,7 +1357,7 @@ class SystemStateStore:
                 self._pending_bridge_speed_level = lvl
             snapshot = self._build_snapshot_unlocked(bump_seq=True)
 
-        # Phát sự kiện lên Web ngay tức thì trước khi chờ callback phần cứng
+        # Broadcast to the web UI immediately before waiting for the hardware callback
         self._broadcast(snapshot)
 
         ok = True
@@ -1372,8 +1375,8 @@ class SystemStateStore:
 
     def request_conveyor_running(self, running):
         """
-        Chạy / dừng băng tải.
-        LƯU Ý: Dừng băng tải KHÔNG tắt hay xóa kết quả nhận diện của Camera AI!
+        Start / stop the conveyor.
+        NOTE: stopping the conveyor does NOT disable or clear AI camera detection!
         """
         run_bool = bool(running)
         mono_now = time.monotonic()
@@ -1392,7 +1395,7 @@ class SystemStateStore:
                 self._pending_bridge_conveyor_running = run_bool
             snapshot = self._build_snapshot_unlocked(bump_seq=True)
 
-        # Phát sự kiện lên Web ngay lập tức (0 ms chờ USB)
+        # Broadcast to the web UI immediately (0 ms USB wait)
         self._broadcast(snapshot)
 
         ok = True
@@ -1408,7 +1411,7 @@ class SystemStateStore:
             self._broadcast(snapshot)
             return {
                 "ok": False,
-                "error": "Mạch ESP32 chưa kết nối cáp USB OTG (không thể điều khiển băng tải).",
+                "error": "The ESP32 is not connected over the USB OTG cable (cannot control the conveyor).",
                 "running": prev_running,
                 "state": snapshot,
             }
@@ -1420,7 +1423,7 @@ class SystemStateStore:
         }
 
     def request_detection_enabled(self, enabled):
-        """Bật / dừng nhận diện vật thể AI (băng tải vẫn chạy bình thường)."""
+        """Enable / pause AI object detection (the conveyor keeps running normally)."""
         en_bool = bool(enabled)
 
         with self._lock:
@@ -1433,6 +1436,8 @@ class SystemStateStore:
                 self._vision["target_cylinder"] = None
                 self._vision["confidence"] = None
                 self._vision["snapshot_url"] = None
+                self._vision["object_id"] = None
+                self._vision["active_objects"] = []
             if handler is None:
                 self._pending_bridge_detection_enabled = en_bool
             snapshot = self._build_snapshot_unlocked(bump_seq=True)
@@ -1474,7 +1479,7 @@ class SystemStateStore:
         self._broadcast(snapshot)
 
     def record_detection(self, det):
-        """Cập nhật tức thì trạng thái Camera AI nhận diện vật thể 3D (trước cả khi vật tới xilanh)."""
+        """Instantly update the AI camera state for 3D object detection (before the object reaches a cylinder)."""
         now = float(det.get("timestamp") or time.time())
         stage = str(det.get("stage") or "idle")
         shape = det.get("shape")
@@ -1492,8 +1497,16 @@ class SystemStateStore:
         if snap_url and not snapshot_manager.sync_external_url(snap_url):
             snap_url = None
 
+        object_id = det.get("object_id")
+        update_kind = det.get("update_kind")
+        active_objects = det.get("active_objects")
+
         should_broadcast = False
         with self._lock:
+            if isinstance(active_objects, list):
+                self._vision["active_objects"] = [
+                    dict(o) for o in active_objects if isinstance(o, dict)
+                ]
             if not self._detection_enabled and stage != "paused":
                 stage = "paused"
                 shape = None
@@ -1505,7 +1518,9 @@ class SystemStateStore:
             prev_stage = self._vision["stage"]
             prev_shape = self._vision["shape"]
             prev_last_snap = self._vision.get("last_snapshot_url")
+            prev_object_id = self._vision.get("object_id")
 
+            self._vision["object_id"] = object_id
             self._vision["stage"] = stage
             self._vision["shape"] = shape
             self._vision["class_id"] = class_id
@@ -1521,15 +1536,27 @@ class SystemStateStore:
             if inference_ms is not None:
                 self._vision["inference_ms"] = round(float(inference_ms), 1)
 
-            is_new_confirmation = bool(
-                stage == "confirmed"
-                and shape
-                and (
-                    prev_stage != "confirmed"
-                    or prev_shape != shape
-                    or (snap_url is not None and snap_url != prev_last_snap)
+            if update_kind == "progress":
+                is_new_confirmation = False
+            elif object_id is not None:
+                is_new_confirmation = bool(
+                    stage == "confirmed"
+                    and shape
+                    and object_id not in self._counted_object_ids
                 )
-            )
+            else:
+                is_new_confirmation = bool(
+                    stage == "confirmed"
+                    and shape
+                    and (
+                        prev_stage != "confirmed"
+                        or prev_shape != shape
+                        or (snap_url is not None and snap_url != prev_last_snap)
+                    )
+                )
+
+            if is_new_confirmation and object_id is not None:
+                self._counted_object_ids.add(object_id)
 
             if is_new_confirmation:
                 belt_running = bool(
@@ -1585,9 +1612,9 @@ class SystemStateStore:
 
                 conf_pct = f"{round(float(confidence) * 100)}%" if confidence is not None else ""
                 if belt_running and target_cyl:
-                    dest_suffix = f" -> khay {target_cyl}"
+                    dest_suffix = f" -> tray {target_cyl}"
                 else:
-                    dest_suffix = " [băng dừng]"
+                    dest_suffix = " [belt stopped]"
                 raw_desc = (
                     f"camera:{shape.lower()}"
                     + (f" ({conf_pct})" if conf_pct else "")
@@ -1607,13 +1634,16 @@ class SystemStateStore:
                     "snapshot_url": snap_url,
                     "manual": False,
                     "virtual": self._esp32_virtual,
+                    "object_id": object_id,
                     "raw": raw_desc,
                 })
+                should_broadcast = True
+            elif update_kind == "progress":
                 should_broadcast = True
             elif stage != prev_stage or shape != prev_shape:
                 should_broadcast = True
             elif fps is not None:
-                # Chỉ phát bản tin cập nhật FPS định kỳ nhẹ nhàng
+                # Lightweight periodic FPS refresh broadcast
                 should_broadcast = True
 
             if should_broadcast:
@@ -1629,6 +1659,9 @@ class SystemStateStore:
         is_virtual = bool(event.get("virtual", self._esp32_virtual))
         pushed_cylinders = event.get("pushed_cylinders") or []
         raw_msg = event.get("raw") or ""
+        is_miss = bool(event.get("miss", False))
+        miss_cylinder = event.get("miss_cylinder")
+        object_id = event.get("object_id")
 
         with self._lock:
             self._esp32_connected = True
@@ -1637,9 +1670,17 @@ class SystemStateStore:
             if raw_msg:
                 self._last_cylinder_message = raw_msg
 
+            active_list = self._vision.get("active_objects") or []
+            if object_id is not None and active_list:
+                self._vision["active_objects"] = [
+                    o for o in active_list if o.get("id") != object_id
+                ]
+
             pushed_snap_url = None
             push_seq = None
-            if shape in self._counts and not is_manual:
+            if is_miss:
+                pass
+            elif shape in self._counts and not is_manual:
                 self._counts[shape] += 1
                 push_seq = self._counts[shape]
                 if shape in self._transit_snaps and self._transit_snaps[shape]:
@@ -1655,7 +1696,7 @@ class SystemStateStore:
             if self._vision["in_transit_count"] > 0:
                 self._vision["in_transit_count"] -= 1
 
-            for cyl_num in pushed_cylinders:
+            for cyl_num in ([] if is_miss else pushed_cylinders):
                 cyl_key = f"xilanh{cyl_num}"
                 if cyl_key in self._cylinders:
                     self._cylinders[cyl_key]["push_count"] += 1
@@ -1667,14 +1708,16 @@ class SystemStateStore:
             time_str = datetime.fromtimestamp(now).strftime("%H:%M:%S")
             self._append_event_unlocked({
                 "id": self._event_seq,
-                "kind": "push",
+                "kind": "miss" if is_miss else "push",
                 "time": time_str,
                 "timestamp": now,
-                "cylinders": pushed_cylinders,
-                "target_cylinder": pushed_cylinders[0] if pushed_cylinders else None,
-                "shape": shape if shape else ("Thủ công" if is_manual else "Không rõ"),
+                "cylinders": [] if is_miss else pushed_cylinders,
+                "target_cylinder": miss_cylinder if is_miss else (pushed_cylinders[0] if pushed_cylinders else None),
+                "shape": shape if shape else ("Manual" if is_manual else "Unknown"),
                 "push_seq": push_seq,
-                "snapshot_url": pushed_snap_url,
+                "object_id": object_id,
+                "miss_cylinder": miss_cylinder if is_miss else None,
+                "snapshot_url": None if is_miss else pushed_snap_url,
                 "manual": is_manual,
                 "virtual": is_virtual,
                 "raw": raw_msg,
@@ -1717,7 +1760,7 @@ class SystemStateStore:
             self._esp32_virtual = is_virtual
             self._last_esp32_seen = now
 
-            # Chống gói tin cũ đang trên đường USB ghi đè ngược lệnh vừa bấm trên Web
+            # Prevent stale in-flight USB telemetry from overriding a command just clicked on the web UI
             if mono_now < self._cmd_running_until and self._cmd_running_target is not None:
                 if running == self._cmd_running_target:
                     self._cmd_running_until = 0.0
@@ -1765,7 +1808,7 @@ class SystemStateStore:
             self._broadcast(snapshot)
 
     def reset_counts(self):
-        """Đặt lại bộ đếm số lượng vật thể đã đẩy về 0 và xóa sạch kho ảnh snapshot trên Pi."""
+        """Reset all pushed-object counters to 0 and clear the snapshot store on the Pi."""
         snapshot_manager.clear_all()
         with self._lock:
             reset_handler = self._reset_handler
@@ -1783,6 +1826,9 @@ class SystemStateStore:
             self._vision["detected_total"] = 0
             self._vision["detected_by_shape"] = dict(self._detected_by_shape)
             self._vision["in_transit_count"] = 0
+            self._vision["active_objects"] = []
+            self._vision["object_id"] = None
+            self._counted_object_ids.clear()
             self._vision["last_detected_shape"] = None
             self._vision["last_detected_at"] = None
             self._vision["snapshot_url"] = None
@@ -1821,7 +1867,7 @@ class SystemStateStore:
             return self._build_snapshot_unlocked()
 
     def get_full_history(self, after_event_id=0, after_snap_seq=0):
-        """Trả về toàn bộ lịch sử log & ảnh chụp vật thể (hoặc phần tăng thêm từ after_id)."""
+        """Return the full event log & snapshot history (or only the increment after after_id)."""
         after_eid = max(0, int(after_event_id or 0))
         after_sseq = max(0, int(after_snap_seq or 0))
         with self._lock:
@@ -1943,7 +1989,7 @@ auth_manager = AuthManager()
 # ==================================================
 
 class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
-    """Xử lý HTTP, REST API không cần Preflight, WebSocket 2 chiều (/api/ws) & Chunked SSE (/api/events)."""
+    """HTTP handler: preflight-free REST API, bidirectional WebSocket (/api/ws) & chunked SSE (/api/events)."""
 
     protocol_version = "HTTP/1.1"
 
@@ -1986,7 +2032,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json(
                 {
                     "ok": False,
-                    "error": "Chỉ người dùng đã đăng nhập mới được phép sử dụng các chức năng điều khiển.",
+                    "error": "Only signed-in users may use the control functions.",
                 },
                 HTTPStatus.UNAUTHORIZED,
             )
@@ -2152,7 +2198,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             return None
 
     def _dispatch_control_action(self, action_name, payload):
-        """Thực thi chung cho cả REST POST và WebSocket 2 chiều."""
+        """Shared command executor for REST POST and bidirectional WebSocket."""
         if action_name == "reset":
             before_count = snapshot_manager.count()
             snapshot = state_store.reset_counts()
@@ -2173,7 +2219,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             result = state_store.request_conveyor_speed_level(req_level or "")
             if result is None:
                 return (
-                    {"ok": False, "error": "Mức tốc độ không hợp lệ (chọn slow, medium hoặc fast)"},
+                    {"ok": False, "error": "Invalid speed level (choose slow, medium or fast)"},
                     HTTPStatus.BAD_REQUEST,
                 )
             return result, HTTPStatus.OK
@@ -2191,7 +2237,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                 target_running = not bool(cur)
             else:
                 return (
-                    {"ok": False, "error": "Thiếu tham số running (true/false) hoặc action (start/stop)"},
+                    {"ok": False, "error": "Missing parameter running (true/false) or action (start/stop)"},
                     HTTPStatus.BAD_REQUEST,
                 )
             return state_store.request_conveyor_running(target_running), HTTPStatus.OK
@@ -2209,7 +2255,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                 target_enabled = not bool(cur)
             else:
                 return (
-                    {"ok": False, "error": "Thiếu tham số enabled (true/false) hoặc action (start/stop)"},
+                    {"ok": False, "error": "Missing parameter enabled (true/false) or action (start/stop)"},
                     HTTPStatus.BAD_REQUEST,
                 )
             return state_store.request_detection_enabled(target_enabled), HTTPStatus.OK
@@ -2221,7 +2267,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         content_length = int(self.headers.get("Content-Length", "0"))
         raw_body = self.rfile.read(content_length) if content_length > 0 else b"{}"
 
-        # 1. Xác thực tài khoản & đăng xuất
+        # 1. Account authentication & logout
         if clean_path == "/api/login":
             payload = self._parse_json_body(raw_body)
             if payload is None:
@@ -2248,7 +2294,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True})
             return
 
-        # 2. Sự kiện cầu nối nội bộ trên localhost (chặn hoàn toàn các request đi từ ngoài qua Cloudflare Tunnel)
+        # 2. Internal bridge events on localhost (blocks all requests coming from outside via Cloudflare Tunnel)
         if clean_path == "/api/internal/event":
             client_ip = self.client_address[0] if self.client_address else ""
             is_tunneled = bool(
@@ -2286,7 +2332,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, **pending_cmds})
             return
 
-        # 3. Các chức năng điều khiển (BẮT BUỘC ĐĂNG NHẬP)
+        # 3. Control functions (LOGIN REQUIRED)
         route_to_action = {
             "/api/reset": "reset",
             "/api/speed": "speed",
@@ -2397,7 +2443,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                                 "req_id": req_id,
                                 "ok": False,
                                 "status": 401,
-                                "error": "Chỉ người dùng đã đăng nhập mới được phép sử dụng các chức năng điều khiển.",
+                                "error": "Only signed-in users may use the control functions.",
                             })
                             continue
 
@@ -2477,7 +2523,7 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
 
         subscriber_queue = state_store.subscribe()
         try:
-            # Gửi preamble 2KB phá vỡ bộ đệm ban đầu của các Reverse Proxy / Tunnel (localhost.run, cloudflared)
+            # Send a 2 KB preamble to flush the initial buffers of reverse proxies / tunnels (localhost.run, cloudflared)
             self._write_sse_chunk(SSE_PREAMBLE)
 
             initial_json = json.dumps(
@@ -2519,7 +2565,7 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 # ==================================================
 
 def _optimize_linux_wifi_power_save():
-    """Tự động tắt chế độ ngủ tiết kiệm điện Wi-Fi trên Raspberry Pi 5 (nếu có quyền sudo không mật khẩu)."""
+    """Disable Wi-Fi power save on the Raspberry Pi 5 (when passwordless sudo is available)."""
     if not sys.platform.startswith("linux"):
         return
     try:
@@ -2536,8 +2582,8 @@ def _optimize_linux_wifi_power_save():
 
 class CloudflareTunnelManager:
     """
-    Tự động kết nối tên miền https://3dshapes-detection.online ngay khi chạy realtime_detectionv2.py.
-    Đọc token từ file local (không bao giờ lưu trong Git) và tự tải cloudflared nếu Pi chưa cài.
+    Automatically exposes https://3dshapes-detection.online as soon as realtime_detectionv2.py runs.
+    The token is read from a local file (never stored in Git) and cloudflared is downloaded if missing.
     """
 
     def __init__(self):
@@ -2606,7 +2652,7 @@ class CloudflareTunnelManager:
         try:
             local_bin.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = local_bin.with_suffix(".tmp")
-            print(f"[TUNNEL] Đang tự động tải công cụ kết nối Cloudflare ({asset_name}) lần đầu...")
+            print(f"[TUNNEL] First run: downloading the Cloudflare tunnel tool ({asset_name})...")
             req = urllib.request.Request(url, headers={"User-Agent": "Pi5-Sorting-Hub/1.0"})
             with urllib.request.urlopen(req, timeout=45.0) as resp, tmp_path.open("wb") as out_f:
                 shutil.copyfileobj(resp, out_f)
@@ -2614,7 +2660,7 @@ class CloudflareTunnelManager:
             tmp_path.replace(local_bin)
             return str(local_bin)
         except Exception as err:
-            print(f"[TUNNEL WARN] Không thể tự động tải cloudflared: {err}")
+            print(f"[TUNNEL WARN] Could not download cloudflared automatically: {err}")
             return None
 
     def start_auto(self):
@@ -2625,7 +2671,7 @@ class CloudflareTunnelManager:
             _optimize_linux_wifi_power_save()
 
             if self._is_systemd_cloudflared_running():
-                print(f"[TUNNEL] Dịch vụ cloudflared đang chạy sẵn -> {PUBLIC_DOMAIN_URL}")
+                print(f"[TUNNEL] cloudflared service already running -> {PUBLIC_DOMAIN_URL}")
                 return
 
             token = self._read_local_token()
@@ -2649,7 +2695,7 @@ class CloudflareTunnelManager:
                     )
                     self._proc = proc
                 except Exception as err:
-                    print(f"[TUNNEL WARN] Không thể khởi chạy cloudflared: {err}")
+                    print(f"[TUNNEL WARN] Could not start cloudflared: {err}")
                     return
 
             announced = False
@@ -2660,7 +2706,7 @@ class CloudflareTunnelManager:
                             break
                         if not announced and "Registered tunnel connection" in line:
                             announced = True
-                            print(f"[TUNNEL] Đã thông kết nối Internet: {PUBLIC_DOMAIN_URL} (Trực tuyến!)")
+                            print(f"[TUNNEL] Internet tunnel is up: {PUBLIC_DOMAIN_URL} (Online!)")
             except Exception:
                 pass
 
@@ -2729,9 +2775,9 @@ def _post_internal_event(base_url, event_type, data, callbacks, timeout_sec=2.0)
 
 def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
     """
-    Khởi chạy Web Server trong luồng nền (dùng trong realtime_detectionv2.py).
-    Nếu cổng đã có tiến trình web/server.py chạy sẵn, tự động chuyển sang
-    chế độ cầu nối HTTP 2 chiều có hàng đợi tuần tự (không rơi/đảo thứ tự log).
+    Start the web server in a background thread (used by realtime_detectionv2.py).
+    If web/server.py is already listening on the port, switch automatically to a
+    bidirectional HTTP bridge with a sequential queue (no dropped or reordered log).
     """
     local_ip = get_local_ip()
 
@@ -2750,8 +2796,8 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
         latest_tel_holder = {"pending": False, "data": None}
 
         print(
-            f"[WEB] Phát hiện Web Server đã chạy sẵn tại cổng {port}. "
-            f"Tự động đồng bộ dữ liệu tới http://{local_ip}:{port}"
+            f"[WEB] Web server already running on port {port}. "
+            f"Syncing data automatically to http://{local_ip}:{port}"
         )
 
         def _bridge_worker():
@@ -2832,9 +2878,9 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
     server_thread.start()
 
     print(
-        f"[WEB] Tên miền chính thức : {PUBLIC_DOMAIN_URL}\n"
-        f"[WEB] Mạng nội bộ (LAN)   : http://{local_ip}:{port} (hoặc http://localhost:{port})\n"
-        f"[WEB] Thư mục Snapshot    : {snapshot_manager.snapshots_dir} (Tối đa {snapshot_manager.max_files} ảnh)"
+        f"[WEB] Public domain       : {PUBLIC_DOMAIN_URL}\n"
+        f"[WEB] Local network (LAN) : http://{local_ip}:{port} (or http://localhost:{port})\n"
+        f"[WEB] Snapshot folder     : {snapshot_manager.snapshots_dir} (max {snapshot_manager.max_files} images)"
     )
     print(f"[AUTH] {auth_manager.describe_status()}")
     tunnel_manager.start_auto()
@@ -2859,9 +2905,9 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
 
 def build_demo_svg_bytes(shape_name, conf_val, time_str):
     palette = {
-        "Cuboid": ("#7c3aed", "Cuboid - Hinh hop chu nhat", '<polygon points="150,56 260,96 260,174 190,210 90,170 90,92" fill="rgba(124,58,237,0.32)" stroke="#a78bfa" stroke-width="3"/>'),
-        "Cube": ("#0284c7", "Cube - Hinh lap phuong", '<polygon points="175,54 248,96 248,178 175,220 102,178 102,96" fill="rgba(2,132,199,0.32)" stroke="#38bdf8" stroke-width="3"/>'),
-        "Cylinder": ("#059669", "Cylinder - Hinh tru tron", '<ellipse cx="175" cy="82" rx="64" ry="24" fill="rgba(5,150,105,0.4)" stroke="#34d399" stroke-width="3"/><path d="M111 82V186C111 200 140 212 175 212C210 212 239 200 239 186V82" fill="rgba(5,150,105,0.28)" stroke="#34d399" stroke-width="3"/>'),
+        "Cuboid": ("#7c3aed", "Cuboid - Rectangular prism", '<polygon points="150,56 260,96 260,174 190,210 90,170 90,92" fill="rgba(124,58,237,0.32)" stroke="#a78bfa" stroke-width="3"/>'),
+        "Cube": ("#0284c7", "Cube - Square prism", '<polygon points="175,54 248,96 248,178 175,220 102,178 102,96" fill="rgba(2,132,199,0.32)" stroke="#38bdf8" stroke-width="3"/>'),
+        "Cylinder": ("#059669", "Cylinder - Circular cylinder", '<ellipse cx="175" cy="82" rx="64" ry="24" fill="rgba(5,150,105,0.4)" stroke="#34d399" stroke-width="3"/><path d="M111 82V186C111 200 140 212 175 212C210 212 239 200 239 186V82" fill="rgba(5,150,105,0.28)" stroke="#34d399" stroke-width="3"/>'),
     }
     color, label_text, shape_svg = palette.get(shape_name, palette["Cube"])
     conf_pct = round(float(conf_val or 0.96) * 100)
@@ -2889,7 +2935,7 @@ def _build_demo_svg_data_url(shape_name, conf_val, time_str):
 
 
 def _run_demo_simulation(stop_event):
-    """Chế độ mô phỏng đầy đủ (Camera AI quét -> xác nhận -> xilanh đẩy vào khay)."""
+    """Full demo simulation (AI camera scan -> confirm -> cylinder pushes into the tray)."""
     shapes = [
         (0, "Cuboid", 1),
         (1, "Cube", 3),
@@ -2963,8 +3009,8 @@ def _run_demo_simulation(stop_event):
             "timestamp": time.time(),
         })
 
-        # Chu kỳ mô phỏng 16 nhịp (~4.0s): Camera AI vẫn quét & nhận diện kể cả khi dừng băng tải;
-        # chỉ khi băng tải chạy (running=True) thì xilanh mới đẩy vật vào khay!
+        # 16-tick simulation cycle (~4.0 s): the AI camera keeps scanning even when the belt is stopped;
+        # the cylinder pushes the object into the tray only while the belt is running (running=True).
         cycle = tick % 16
         if det_enabled and tick >= 4:
             if cycle == 4:
@@ -3047,34 +3093,34 @@ def _run_demo_simulation(stop_event):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Web Server theo dõi & điều khiển từ xa Hệ Thống Phân Loại Vật Thể 3D"
+        description="Remote monitoring & control web server for the 3D Shape Sorting System"
     )
-    parser.add_argument("--host", default=DEFAULT_HOST, help="Địa chỉ lắng nghe (mặc định: 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Cổng HTTP (mặc định: 8080)")
+    parser.add_argument("--host", default=DEFAULT_HOST, help="Listen address (default: 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="HTTP port (default: 8080)")
     parser.add_argument(
         "--esp32",
         action="store_true",
-        help="Kết nối trực tiếp tới ESP32 (hoặc Virtual ESP32) mà không bật Camera",
+        help="Connect directly to the ESP32 (or Virtual ESP32) without the camera",
     )
     parser.add_argument(
         "--demo",
         action="store_true",
-        help="Chạy dữ liệu mô phỏng tự động để xem thử giao diện Web",
+        help="Run automatic demo data to preview the web UI",
     )
     parser.add_argument(
         "--auth-file",
         default=None,
-        help=f"Đường dẫn file tài khoản local (mặc định: {DESKTOP_AUTH_TXT})",
+        help=f"Local credentials file path (default: {DESKTOP_AUTH_TXT})",
     )
     parser.add_argument(
         "--auth-user",
         default=None,
-        help="Tài khoản đăng nhập điều khiển (tùy chọn, ưu tiên dùng file trên Desktop)",
+        help="Control login username (optional; the Desktop file takes priority)",
     )
     parser.add_argument(
         "--auth-pass",
         default=None,
-        help="Mật khẩu đăng nhập điều khiển (tùy chọn, ưu tiên dùng file trên Desktop)",
+        help="Control login password (optional; the Desktop file takes priority)",
     )
     args = parser.parse_args()
 
@@ -3109,7 +3155,7 @@ def main():
             virtual=esp32_comm.virtual_mode,
         )
     elif args.demo:
-        print("[DEMO] Đang chạy chế độ mô phỏng băng tải, Camera AI & xilanh tự động...")
+        print("[DEMO] Running the conveyor, AI camera & cylinder simulation...")
         sim_thread = threading.Thread(
             target=_run_demo_simulation,
             args=(stop_event,),
@@ -3123,21 +3169,21 @@ def main():
     )
     local_ip = get_local_ip()
     print("=" * 64)
-    print(" HỆ THỐNG GIÁM SÁT PHÂN LOẠI VẬT THỂ 3D - WEB SERVER (REALTIME)")
-    print(f" Tên miền Internet  : {PUBLIC_DOMAIN_URL}")
-    print(f" Truy cập mạng LAN  : http://{local_ip}:{args.port}")
-    print(f" Truy cập trên Pi   : http://localhost:{args.port}")
-    print(f" Giao thức tốc độ   : WebSocket (/api/ws) + Chunked SSE (/api/events)")
-    print(f" Thư mục Snapshot   : {snapshot_manager.snapshots_dir} (Tối đa {snapshot_manager.max_files} ảnh)")
-    print(f" Phân quyền         : {auth_manager.describe_status()}")
-    print(" Nhấn Ctrl+C để dừng server.")
+    print(" 3D SHAPE SORTING MONITORING SYSTEM - WEB SERVER (REALTIME)")
+    print(f" Public domain      : {PUBLIC_DOMAIN_URL}")
+    print(f" LAN access         : http://{local_ip}:{args.port}")
+    print(f" On the Pi          : http://localhost:{args.port}")
+    print(f" Fast protocols     : WebSocket (/api/ws) + Chunked SSE (/api/events)")
+    print(f" Snapshot folder    : {snapshot_manager.snapshots_dir} (max {snapshot_manager.max_files} images)")
+    print(f" Access control     : {auth_manager.describe_status()}")
+    print(" Press Ctrl+C to stop the server.")
     print("=" * 64)
     tunnel_manager.start_auto()
 
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\n[WEB] Đang dừng server...")
+        print("\n[WEB] Stopping server...")
     finally:
         stop_event.set()
         tunnel_manager.stop()

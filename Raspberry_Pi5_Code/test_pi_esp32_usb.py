@@ -21,17 +21,66 @@ web_ctx["set_esp32_connected"](
     virtual=esp32.virtual_mode,
 )
 
+
+def send_detected_object(cid):
+    """Mimic one confirmed object from the AI tracker (sequential ID + countdown)."""
+    shape_name = CLASS_NAMES[cid]
+    target_cyl = CLASS_TO_CYLINDER[cid]
+    with esp32.state_lock:
+        object_id = esp32._next_object_id
+        esp32._next_object_id += 1
+
+    t_str = time.strftime("%H:%M:%S")
+    snap_url = None
+    if save_snapshot_fn is not None:
+        saved = save_snapshot_fn(
+            build_demo_svg_bytes(shape_name, 0.98, t_str),
+            shape_name,
+            ext=".svg",
+        )
+        if saved:
+            snap_url = saved["url"]
+            print(f"[SNAPSHOT] {saved['filename']} ({saved['count']}/{saved['max']})")
+
+    with esp32.state_lock:
+        esp32.active_objects[object_id] = {
+            "id": object_id,
+            "class_id": cid,
+            "shape": shape_name,
+            "target_cylinder": target_cyl,
+            "count": target_cyl,
+            "state": "confirmed",
+            "snapshot_url": snap_url,
+            "created_at": time.time(),
+        }
+
+    if on_detection_fn is not None:
+        on_detection_fn({
+            "stage": "confirmed",
+            "class_id": cid,
+            "shape": shape_name,
+            "target_cylinder": target_cyl,
+            "confidence": 0.98,
+            "conveyor_running": esp32.system_running,
+            "snapshot_url": snap_url,
+            "object_id": object_id,
+            "active_objects": esp32._active_objects_snapshot(),
+            "timestamp": time.time(),
+        })
+    esp32.send_object(cid, object_id=object_id)
+
+
 try:
 
     while True:
 
         print("\n--- MENU TEST ---")
-        print("0: Cuboid   (Xilanh 1)")
-        print("1: Cube     (Xilanh 3)")
-        print("2: Cylinder (Xilanh 2)")
-        print("s: Slow     (50% PWM ~ 0.10 m/s)")
-        print("m: Medium   (65% PWM ~ 0.13 m/s)")
-        print("f: Fast     (80% PWM ~ 0.16 m/s)")
+        print("0: Cuboid   (Cylinder 1, count = 1)")
+        print("1: Cube     (Cylinder 3, count = 3)")
+        print("2: Cylinder (Cylinder 2, count = 2)")
+        print("s: Slow     (30% PWM ~ 0.06 m/s)")
+        print("m: Medium   (60% PWM ~ 0.12 m/s)")
+        print("f: Fast     (90% PWM ~ 0.18 m/s)")
         print("r: Run conveyor")
         print("p: Stop conveyor")
         print("d: Toggle detection (enable/pause)")
@@ -42,31 +91,7 @@ try:
         if choice == "q":
             break
         elif choice in ("0", "1", "2"):
-            cid = int(choice)
-            shape_name = CLASS_NAMES[cid]
-            t_str = time.strftime("%H:%M:%S")
-            snap_url = None
-            if save_snapshot_fn is not None:
-                saved = save_snapshot_fn(
-                    build_demo_svg_bytes(shape_name, 0.98, t_str),
-                    shape_name,
-                    ext=".svg",
-                )
-                if saved:
-                    snap_url = saved["url"]
-                    print(f"[SNAPSHOT] {saved['filename']} ({saved['count']}/{saved['max']})")
-            if on_detection_fn is not None:
-                on_detection_fn({
-                    "stage": "confirmed",
-                    "class_id": cid,
-                    "shape": shape_name,
-                    "target_cylinder": CLASS_TO_CYLINDER[cid],
-                    "confidence": 0.98,
-                    "conveyor_running": esp32.system_running,
-                    "snapshot_url": snap_url,
-                    "timestamp": time.time(),
-                })
-            esp32.send_object(cid)
+            send_detected_object(int(choice))
         elif choice == "s":
             esp32.send_speed_level("slow")
         elif choice == "m":
