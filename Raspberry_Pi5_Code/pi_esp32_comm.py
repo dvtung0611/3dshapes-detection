@@ -29,12 +29,15 @@ CLASS_NAMES = {
 
 # Fixed cylinder assignment matching ESP32 firmware:
 #   Xilanh 1 -> Cuboid   (class_id 0)
-#   Xilanh 2 -> Cube     (class_id 1)
-#   Xilanh 3 -> Cylinder (class_id 2)
+#   Xilanh 2 -> Cylinder (class_id 2)
+#   Xilanh 3 -> Cube     (class_id 1)
+CLASS_TO_CYLINDER = {
+    0: 1,
+    1: 3,
+    2: 2,
+}
 FIXED_CYLINDER_TO_CLASS = {
-    1: 0,
-    2: 1,
-    3: 2,
+    cyl: cid for cid, cyl in CLASS_TO_CYLINDER.items()
 }
 
 # 3 Conveyor Speed Presets (% PWM)
@@ -327,7 +330,7 @@ class PiESP32Comm:
         if self.on_detection is None:
             return
         shape_name = CLASS_NAMES.get(class_id) if class_id in CLASS_NAMES else None
-        target_cyl = (class_id + 1) if class_id in CLASS_NAMES else None
+        target_cyl = CLASS_TO_CYLINDER.get(class_id) if class_id in CLASS_NAMES else None
         if conveyor_running is None:
             with self.state_lock:
                 conveyor_running = bool(self.system_running)
@@ -470,7 +473,7 @@ class PiESP32Comm:
             can_push = self.running and self.virtual_mode and self.system_running
         if not can_push:
             return
-        cyl_num = class_id + 1
+        cyl_num = CLASS_TO_CYLINDER[class_id]
         raw_line = (
             f"xilanh1:{'y' if cyl_num == 1 else 'n'}, "
             f"xilanh2:{'y' if cyl_num == 2 else 'n'}, "
@@ -541,7 +544,7 @@ class PiESP32Comm:
         if is_virtual:
             print(
                 f"[VIRTUAL TX] {CLASS_NAMES[class_id]} "
-                f"| class_id={class_id} -> Giả lập Xilanh {class_id + 1} đẩy vật"
+                f"| class_id={class_id} -> Giả lập Xilanh {CLASS_TO_CYLINDER[class_id]} đẩy vật"
             )
             threading.Thread(
                 target=self._simulate_virtual_push,
@@ -558,7 +561,7 @@ class PiESP32Comm:
         if self._send_json_command(payload):
             print(
                 f"[TX] {CLASS_NAMES[class_id]} "
-                f"| class_id={class_id} -> Xilanh {class_id + 1}"
+                f"| class_id={class_id} -> Xilanh {CLASS_TO_CYLINDER[class_id]}"
             )
             return True
 
@@ -911,7 +914,7 @@ class PiESP32Comm:
                         self.dispatched_to_belt = True
                     print(
                         f"[CONFIRMED] {CLASS_NAMES[class_id]} after {elapsed:.2f}s "
-                        f"-> Dispatched to Xilanh {class_id + 1}"
+                        f"-> Dispatched to Xilanh {CLASS_TO_CYLINDER[class_id]}"
                     )
                 else:
                     print(

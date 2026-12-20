@@ -1,5 +1,5 @@
 import time
-from pi_esp32_comm import CLASS_NAMES, PiESP32Comm
+from pi_esp32_comm import CLASS_NAMES, CLASS_TO_CYLINDER, PiESP32Comm
 from web.server import build_demo_svg_bytes, start_background_web_server
 
 web_ctx = start_background_web_server(port=8080)
@@ -27,8 +27,8 @@ try:
 
         print("\n--- MENU TEST ---")
         print("0: Cuboid   (Xilanh 1)")
-        print("1: Cube     (Xilanh 2)")
-        print("2: Cylinder (Xilanh 3)")
+        print("1: Cube     (Xilanh 3)")
+        print("2: Cylinder (Xilanh 2)")
         print("s: Slow     (50% PWM ~ 0.10 m/s)")
         print("m: Medium   (65% PWM ~ 0.13 m/s)")
         print("f: Fast     (80% PWM ~ 0.16 m/s)")
@@ -60,7 +60,7 @@ try:
                     "stage": "confirmed",
                     "class_id": cid,
                     "shape": shape_name,
-                    "target_cylinder": cid + 1,
+                    "target_cylinder": CLASS_TO_CYLINDER[cid],
                     "confidence": 0.98,
                     "conveyor_running": esp32.system_running,
                     "snapshot_url": snap_url,

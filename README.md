@@ -10,8 +10,8 @@ Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình *
 | Mã lớp (`class_id`) | Tên khối 3D | Cảm biến phát hiện | Cánh tay đẩy hàng |
 | :---: | :--- | :---: | :--- |
 | `0` | **Hình hộp chữ nhật** *(`Cuboid`)* | Cảm biến 1 (`GPIO 1`) | **Khay số 1 — Xilanh 1** (`GPIO 40`) |
-| `1` | **Hình lập phương** *(`Cube`)* | Cảm biến 2 (`GPIO 21`) | **Khay số 2 — Xilanh 2** (`GPIO 41`) |
-| `2` | **Hình trụ tròn** *(`Cylinder`)* | Cảm biến 3 (`GPIO 39`) | **Khay số 3 — Xilanh 3** (`GPIO 42`) |
+| `1` | **Hình lập phương** *(`Cube`)* | Cảm biến 3 (`GPIO 39`) | **Khay số 3 — Xilanh 3** (`GPIO 42`) |
+| `2` | **Hình trụ tròn** *(`Cylinder`)* | Cảm biến 2 (`GPIO 21`) | **Khay số 2 — Xilanh 2** (`GPIO 41`) |
 
 ### 3 chế độ nhịp độ băng tải
 | Chế độ trên Web | Mức kỹ thuật | Độ rộng xung PWM | Vận tốc hiển thị (`m/s`)* | Ghi chú |
@@ -144,8 +144,8 @@ Từ bây giờ trở đi, mỗi lần vận hành hệ thống bạn **không b
 | **Cảm biến 2** (trước Xilanh 2) | `GPIO 21` | Tích cực mức THẤP (`LOW` khi có vật che), có `internal pull-up` |
 | **Cảm biến 3** (trước Xilanh 3) | `GPIO 39` | Tích cực mức THẤP (`LOW` khi có vật che), có `internal pull-up` |
 | **Van điện từ Xilanh 1** (Cuboid) | `GPIO 40` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `2000 ms` sau CB1) |
-| **Van điện từ Xilanh 2** (Cube) | `GPIO 41` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1800 ms` sau CB2) |
-| **Van điện từ Xilanh 3** (Cylinder) | `GPIO 42` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1800 ms` sau CB3) |
+| **Van điện từ Xilanh 2** (Cylinder) | `GPIO 41` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1800 ms` sau CB2) |
+| **Van điện từ Xilanh 3** (Cube) | `GPIO 42` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1800 ms` sau CB3) |
 | **Nút nhấn START** | `GPIO 6` | Nhấn nối `GND` để khởi động băng tải |
 | **Nút nhấn STOP** | `GPIO 5` | Nhấn nối `GND` để dừng an toàn băng tải & xoá hàng đợi |
 | **Điều xung PWM Động cơ** | `GPIO 47` | Xung MCPWM tần số `20 kHz` điều tốc êm ái |

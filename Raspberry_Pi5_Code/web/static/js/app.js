@@ -2479,8 +2479,8 @@
             },
             cylinders: {
                 xilanh1: { push_count: demoSim.cylCounts[1], mapped_class: "Cuboid" },
-                xilanh2: { push_count: demoSim.cylCounts[2], mapped_class: "Cube" },
-                xilanh3: { push_count: demoSim.cylCounts[3], mapped_class: "Cylinder" },
+                xilanh2: { push_count: demoSim.cylCounts[2], mapped_class: "Cylinder" },
+                xilanh3: { push_count: demoSim.cylCounts[3], mapped_class: "Cube" },
             },
             esp32_connected: true,
             esp32_virtual: true,
@@ -2495,8 +2495,8 @@
     function startClientDemoSimulation() {
         const shapeDefs = [
             { cid: 0, name: "Cuboid", cyl: 1 },
-            { cid: 1, name: "Cube", cyl: 2 },
-            { cid: 2, name: "Cylinder", cyl: 3 },
+            { cid: 1, name: "Cube", cyl: 3 },
+            { cid: 2, name: "Cylinder", cyl: 2 },
         ];
 
         setWebConnectionStatus("demo");

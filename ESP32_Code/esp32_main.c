@@ -29,8 +29,8 @@
  *
  * Fixed cylinder assignment:
  *   - class_id "0" (Cuboid)   -> Sensor 1 (GPIO 1)  -> Xilanh 1 (GPIO 40)
- *   - class_id "1" (Cube)     -> Sensor 2 (GPIO 21) -> Xilanh 2 (GPIO 41)
- *   - class_id "2" (Cylinder) -> Sensor 3 (GPIO 39) -> Xilanh 3 (GPIO 42)
+ *   - class_id "1" (Cube)     -> Sensor 3 (GPIO 39) -> Xilanh 3 (GPIO 42)
+ *   - class_id "2" (Cylinder) -> Sensor 2 (GPIO 21) -> Xilanh 2 (GPIO 41)
  * ========================================================================= */
 
 static const char *TAG = "SORTING_ESP32";
@@ -43,8 +43,8 @@ static const char *TAG = "SORTING_ESP32";
 
 /* Pneumatic Cylinder Solenoid Outputs */
 #define POSITION_1_GPIO             GPIO_NUM_40   /* Xilanh 1: Cuboid   (class_id 0) */
-#define POSITION_2_GPIO             GPIO_NUM_41   /* Xilanh 2: Cube     (class_id 1) */
-#define POSITION_3_GPIO             GPIO_NUM_42   /* Xilanh 3: Cylinder (class_id 2) */
+#define POSITION_2_GPIO             GPIO_NUM_41   /* Xilanh 2: Cylinder (class_id 2) */
+#define POSITION_3_GPIO             GPIO_NUM_42   /* Xilanh 3: Cube     (class_id 1) */
 
 /* Physical Start / Stop Buttons (Active-LOW) */
 #define SYSTEM_START_BUTTON_GPIO    GPIO_NUM_6
@@ -108,7 +108,7 @@ static const TickType_t position_delay     = pdMS_TO_TICKS(1800); /* Sensor 2/3 
 
 typedef struct {
     char class_id[CLASS_ID_MAX_LENGTH];
-    uint8_t target_position; /* 1: Cuboid, 2: Cube, 3: Cylinder */
+    uint8_t target_position; /* 1: Cuboid, 2: Cylinder, 3: Cube */
 } position_queue_item_t;
 
 typedef struct {
@@ -193,10 +193,10 @@ static int fixed_position_for_class_id(const char *class_id)
         return 1; /* Cuboid   -> Xilanh 1 */
     }
     if (strcmp(class_id, "1") == 0) {
-        return 2; /* Cube     -> Xilanh 2 */
+        return 3; /* Cube     -> Xilanh 3 */
     }
     if (strcmp(class_id, "2") == 0) {
-        return 3; /* Cylinder -> Xilanh 3 */
+        return 2; /* Cylinder -> Xilanh 2 */
     }
     return 0;
 }
@@ -839,7 +839,7 @@ static void system_buttons_init(void)
  * 7. USB OTG CDC COMMUNICATION WITH RASPBERRY PI 5
  *
  * Supported JSON commands from Pi -> ESP32:
- *   1) {"event":"new_object","class_id":"0"}  (0=Cuboid->XL1, 1=Cube->XL2, 2=Cylinder->XL3)
+ *   1) {"event":"new_object","class_id":"0"}  (0=Cuboid->XL1, 1=Cube->XL3, 2=Cylinder->XL2)
  *   2) {"event":"set_speed","speed":75}       (Set conveyor PWM speed 0..100%)
  *   3) {"event":"set_state","running":true}   (Optional remote Start/Stop via USB)
  *
@@ -1302,7 +1302,7 @@ static void control_tasks_start(void)
 void app_main(void)
 {
     ESP_LOGI(TAG, "Starting 3D Shapes Sorting Controller (USB OTG Mode)");
-    ESP_LOGI(TAG, "Fixed mapping: Xilanh 1=Cuboid, Xilanh 2=Cube, Xilanh 3=Cylinder");
+    ESP_LOGI(TAG, "Fixed mapping: Xilanh 1=Cuboid, Xilanh 2=Cylinder, Xilanh 3=Cube");
 
     usb_otg_init();
     actuators_init();
