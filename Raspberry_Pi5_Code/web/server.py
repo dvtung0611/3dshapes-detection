@@ -261,6 +261,10 @@ asset_cache = StaticAssetCache()
 # SNAPSHOT STORAGE MANAGER (FIFO 10,000 IMAGES CAP)
 # ==================================================
 
+# Fixed shape -> cylinder assignment matching ESP32 firmware:
+#   Xilanh 1 = Cuboid, Xilanh 2 = Cylinder, Xilanh 3 = Cube
+SHAPE_TO_CYLINDER = {"Cuboid": 1, "Cube": 3, "Cylinder": 2}
+
 class SnapshotManager:
     """
     Quản lý thư mục riêng lưu ảnh chụp vật thể (snapshots/) trên Raspberry Pi 5:
@@ -274,7 +278,7 @@ class SnapshotManager:
     _FNAME_PATTERN = re.compile(
         r"^snap_(\d{8}_\d{6})(?:_(\d+))?_(\d+)_([A-Za-z0-9]+)\.[A-Za-z0-9]+$"
     )
-    _SHAPE_TO_CYL = {"Cuboid": 1, "Cube": 2, "Cylinder": 3}
+    _SHAPE_TO_CYL = SHAPE_TO_CYLINDER
 
     def __init__(self, snapshots_dir=SNAPSHOTS_DIR, max_files=MAX_SNAPSHOTS):
         self._lock = threading.Lock()
@@ -1115,12 +1119,12 @@ class SystemStateStore:
             },
             "xilanh2": {
                 "push_count": 0,
-                "mapped_class": "Cube",
+                "mapped_class": "Cylinder",
                 "last_pushed_at": None,
             },
             "xilanh3": {
                 "push_count": 0,
-                "mapped_class": "Cylinder",
+                "mapped_class": "Cube",
                 "last_pushed_at": None,
             },
         }
@@ -1179,7 +1183,7 @@ class SystemStateStore:
             self._append_event_to_disk_unlocked(evt)
 
     def _restore_existing_snapshots(self):
-        shape_to_cyl = {"Cuboid": 1, "Cube": 2, "Cylinder": 3}
+        shape_to_cyl = SHAPE_TO_CYLINDER
         restored = snapshot_manager.inspect_existing_by_shape()
         all_snaps = restored["all_snapshots"]
         existing_urls = {rec["url"] for rec in all_snaps}
@@ -2888,8 +2892,8 @@ def _run_demo_simulation(stop_event):
     """Chế độ mô phỏng đầy đủ (Camera AI quét -> xác nhận -> xilanh đẩy vào khay)."""
     shapes = [
         (0, "Cuboid", 1),
-        (1, "Cube", 2),
-        (2, "Cylinder", 3),
+        (1, "Cube", 3),
+        (2, "Cylinder", 2),
     ]
     demo_state = {
         "current_pwm": float(SPEED_PRESETS["medium"]),
