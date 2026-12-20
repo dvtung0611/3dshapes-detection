@@ -53,7 +53,8 @@ static const char *TAG = "SORTING_ESP32";
 /* Actuator timing (calibrated for conveyor geometry) */
 static const TickType_t time_position_high = pdMS_TO_TICKS(1000);
 static const TickType_t position_delay_1   = pdMS_TO_TICKS(2000); /* Sensor 1 -> Xilanh 1 */
-static const TickType_t position_delay     = pdMS_TO_TICKS(1800); /* Sensor 2/3 -> Xilanh 2/3 */
+static const TickType_t position_delay     = pdMS_TO_TICKS(1800); /* Sensor 2 -> Xilanh 2 */
+static const TickType_t position_delay_3   = pdMS_TO_TICKS(1000); /* Sensor 3 -> Xilanh 3 (Cube, tuned shorter) */
 
 /* Conveyor Motor PWM Configuration (20 kHz on GPIO 47)
  * 3 Speed Presets:
@@ -552,7 +553,8 @@ static void actuator_control_task(void *arg)
 
             const TickType_t elapsed = now - activation->scheduled_at;
             const TickType_t active_delay =
-                (activation->sensor_index == 0) ? position_delay_1 : position_delay;
+                (activation->sensor_index == 0) ? position_delay_1 :
+                (activation->sensor_index == 2) ? position_delay_3 : position_delay;
 
             if (elapsed < active_delay) {
                 const TickType_t rem = active_delay - elapsed;

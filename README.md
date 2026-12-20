@@ -145,7 +145,7 @@ Từ bây giờ trở đi, mỗi lần vận hành hệ thống bạn **không b
 | **Cảm biến 3** (trước Xilanh 3) | `GPIO 39` | Tích cực mức THẤP (`LOW` khi có vật che), có `internal pull-up` |
 | **Van điện từ Xilanh 1** (Cuboid) | `GPIO 40` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `2000 ms` sau CB1) |
 | **Van điện từ Xilanh 2** (Cylinder) | `GPIO 41` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1800 ms` sau CB2) |
-| **Van điện từ Xilanh 3** (Cube) | `GPIO 42` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1800 ms` sau CB3) |
+| **Van điện từ Xilanh 3** (Cube) | `GPIO 42` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1000 ms` sau CB3) |
 | **Nút nhấn START** | `GPIO 6` | Nhấn nối `GND` để khởi động băng tải |
 | **Nút nhấn STOP** | `GPIO 5` | Nhấn nối `GND` để dừng an toàn băng tải & xoá hàng đợi |
 | **Điều xung PWM Động cơ** | `GPIO 47` | Xung MCPWM tần số `20 kHz` điều tốc êm ái |
@@ -198,6 +198,6 @@ idf.py -p COMx flash
   ```
 * **Hiệu chỉnh đơn vị `m/s` hoặc thời gian trễ xilanh:**
   * Sửa `MAX_SPEED_AT_100_PWM_MS` trong `pi_esp32_comm.py` và `web/server.py` để khớp vận tốc thực của băng tải.
-  * Sửa `position_delay_1` và `position_delay` ở đầu file `ESP32_Code/esp32_main.c` để căn chỉnh đúng tâm vật khi đẩy.
+  * Sửa `position_delay_1`, `position_delay` và `position_delay_3` (riêng xilanh 3 / Cube) ở đầu file `ESP32_Code/esp32_main.c` để căn chỉnh đúng tâm vật khi đẩy.
 * **Bản Demo dự phòng trên GitHub Pages:**
   Trang `https://dvtung0611.github.io/3dshapes-detection/` vẫn được giữ làm bản mô phỏng tĩnh trên trình duyệt khi bạn tắt nguồn Raspberry Pi.
