@@ -152,7 +152,7 @@ Từ bây giờ trở đi, mỗi lần vận hành hệ thống bạn **không b
 | **Cổng truyền dữ liệu với Pi** | **Cổng `USB` (OTG)** | Cắm cáp dữ liệu USB từ cổng **USB OTG** của ESP32-S3 sang cổng USB của Pi 5 |
 
 ### Build và nạp firmware ESP32-S3
-Copy `ESP32_Code/esp32_main.c` vào `main/main.c` trong project ESP-IDF rồi chạy:
+Thư mục `ESP32_Code/` là project ESP-IDF hoàn chỉnh (ESP-IDF v6.x, tự tải `esp_tinyusb` và `cjson` qua Component Manager). Từ thư mục `ESP32_Code/`, chạy:
 ```bash
 idf.py set-target esp32s3
 idf.py build
