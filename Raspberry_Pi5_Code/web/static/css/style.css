@@ -1,6 +1,6 @@
 /* ==========================================================================
-   KHÔNG GIAN PHÂN LOẠI THÔNG MINH — WEATHER & SMART HOME INSPIRED UI
-   Hỗ trợ 2 chế độ: Bầu trời sáng (Daylight Sky) & Đêm cực quang (Aurora Night)
+   SMART 3D SHAPE SORTING STATION — WEATHER & SMART HOME INSPIRED UI
+   Supports 2 themes: Daylight Sky (Bright) & Aurora Night (Dark)
    ========================================================================== */
 
 :root {
@@ -779,6 +779,114 @@ html[data-theme="dark"] .hero-card.mood-manual {
 .vision-status-sub {
     font-size: 0.78rem;
     color: var(--text-muted);
+}
+
+/* Active objects on the conveyor line (sequential ID + remaining count) */
+.active-objects {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+    text-align: left;
+}
+
+.active-objects-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+
+.active-objects-title {
+    font-size: 0.72rem;
+    font-weight: 750;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.active-objects-count {
+    font-size: 0.7rem;
+    font-weight: 750;
+    color: var(--accent-sky);
+    background: var(--accent-sky-soft);
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+}
+
+.active-objects-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 132px;
+    overflow-y: auto;
+}
+
+.active-objects-empty {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    text-align: center;
+    padding: 4px 0;
+}
+
+.active-object-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 0.74rem;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: var(--bg-tile-off);
+    border-left: 3px solid var(--accent-sky);
+}
+
+.active-object-item.active-object-cuboid {
+    border-left-color: var(--shape-cuboid);
+}
+
+.active-object-item.active-object-cube {
+    border-left-color: var(--shape-cube);
+}
+
+.active-object-item.active-object-cylinder {
+    border-left-color: var(--shape-cylinder);
+}
+
+.active-object-id {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.7rem;
+    font-weight: 750;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.active-object-shape {
+    font-weight: 650;
+    color: var(--text-primary);
+}
+
+.active-object-count {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.68rem;
+    font-weight: 750;
+    color: var(--accent-amber);
+    background: var(--accent-amber-soft);
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-variant-numeric: tabular-nums;
+}
+
+.active-object-state {
+    margin-left: auto;
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    white-space: nowrap;
 }
 
 /* ==========================================================================
@@ -1915,6 +2023,24 @@ html[data-theme="dark"] .filter-chip.active .chip-count {
 .evt-badge-push {
     background: var(--accent-emerald-soft);
     color: var(--accent-emerald);
+}
+
+.evt-badge-miss {
+    background: var(--accent-amber-soft);
+    color: var(--accent-amber);
+}
+
+.evt-obj-tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--accent-sky);
+    background: var(--accent-sky-soft);
+    padding: 1px 6px;
+    border-radius: 6px;
+    margin-left: 4px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 .evt-time {

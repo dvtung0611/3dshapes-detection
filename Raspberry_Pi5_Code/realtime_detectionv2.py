@@ -1,6 +1,7 @@
 import os
 
-# Tắt chế độ spin-wait của OpenMP trước khi nạp NCNN/OpenCV để tránh nghẽn 4 nhân CPU trên Raspberry Pi 5
+# Disable OpenMP spin-wait before importing NCNN/OpenCV so the 4 CPU cores
+# of the Raspberry Pi 5 are not saturated while threads are idle.
 os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
 from pathlib import Path
@@ -35,8 +36,8 @@ MAX_DETECTIONS = 10
 
 CAMERA_WIDTH = 640
 CAMERA_HEIGHT = 480
-CAMERA_FPS_MIN = 24
-CAMERA_FPS_MAX = 26
+CAMERA_FPS_MIN = 29
+CAMERA_FPS_MAX = 30
 
 SHOW_MASKS = False
 SHOW_LABELS = True
@@ -46,23 +47,24 @@ SHOW_GUI = os.name == "nt" or bool(
     os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
 )
 
-# Trên Raspberry Pi 5 (4 nhân Cortex-A76):
-# Với ảnh đầu vào 320x320, 2 luồng NEON FP16 đạt tốc độ cao nhất (~14-17 ms/frame)
-# nhờ giảm chi phí đồng bộ luồng và nhường trọn 2 nhân còn lại cho Camera ISP, VNC & Web Server.
+# On Raspberry Pi 5 (4x Cortex-A76):
+# For a 320x320 input, 2 NEON FP16 threads give the best throughput (~12-16 ms/frame)
+# by reducing thread-sync overhead and leaving 2 cores for the camera ISP, VNC and the
+# web server. NCNN_THREADS can be overridden from the environment to benchmark 2 vs 3.
 NCNN_THREADS = int(os.environ.get("NCNN_THREADS") or 2)
 NCNN_USE_FP16 = os.environ.get("NCNN_FP16", "1") != "0"
 
-# Giữ OpenCV đơn luồng cho thao tác resize nhẹ để không tranh chấp luồng với NCNN
+# Keep OpenCV single-threaded for the small resize so it does not compete with NCNN
 try:
     cv2.setNumThreads(1)
 except Exception:
     pass
 
-# Bảng màu BGR sắc nét cho từng loại khối 3D
+# Crisp BGR colours for each 3D shape class
 SHAPE_COLORS_BGR = {
-    0: (235, 88, 145),   # Cuboid - Tím violet
-    1: (230, 152, 12),   # Cube - Xanh dương
-    2: (118, 196, 24),   # Cylinder - Xanh ngọc
+    0: (235, 88, 145),   # Cuboid   - violet
+    1: (230, 152, 12),   # Cube     - blue
+    2: (118, 196, 24),   # Cylinder - green
 }
 
 
@@ -108,11 +110,12 @@ def _parse_ncnn_metadata(model_dir):
 
 class FastNCNNDetector:
     """
-    Bộ suy luận C++ NCNN trực tiếp tối ưu riêng cho Raspberry Pi 5 (ARMv8.2 Cortex-A76):
-    - Bật tập lệnh phần cứng FP16 + Lightmode trên bộ nhớ đệm L2/L3.
-    - Tái sử dụng vùng nhớ đệm Letterbox cố định (0 cấp phát RAM mỗi khung hình).
-    - Chỉ trích xuất nhánh Bounding Box ('out0'), bỏ qua hoàn toàn nhánh Segmentation ('out1')
-      khi SHOW_MASKS=False giúp tăng gấp 2.5 - 3 lần tốc độ FPS mà giữ nguyên 100% độ chính xác nhận diện.
+    Direct C++ NCNN inference engine tuned for the Raspberry Pi 5 (ARMv8.2 Cortex-A76):
+    - Enables hardware FP16 instructions + lightmode over L2/L3 cache.
+    - Reuses a fixed letterbox buffer (no RAM allocation per frame).
+    - Extracts only the bounding-box branch ('out0') and skips the segmentation branch
+      ('out1') when SHOW_MASKS=False, which is 2.5-3x faster while keeping 100% of the
+      detection accuracy.
     """
 
     def __init__(self, model_dir, num_threads=2, use_fp16=True):
@@ -241,7 +244,7 @@ def draw_detections_fast(
     show_conf=SHOW_CONFIDENCE,
     line_width=2,
 ):
-    """Vẽ khung nhận diện trực tiếp bằng C++ OpenCV (< 0.2 ms, nhanh gấp 25 lần Ultralytics Annotator)."""
+    """Draw detection boxes directly with C++ OpenCV (< 0.2 ms, ~25x faster than the Ultralytics annotator)."""
     canvas = image.copy()
     for det in detections:
         x1, y1, x2, y2 = det["xyxy"]
@@ -308,8 +311,9 @@ else:
 
 picam2 = Picamera2()
 
-# Tự động chọn chế độ gộp điểm ảnh 2x2 giữ nguyên 100% góc nhìn rộng (ví dụ 2304x1296 @ 56fps trên IMX708),
-# tránh bị crop hẹp khung hình như chế độ 1536x864 và không bị nặng như 4608x2592.
+# Automatically pick the 2x2-binned sensor mode that keeps the full field of view
+# (e.g. 2304x1296 @ 56 fps on the IMX708), avoiding the narrow crop of the 1536x864
+# mode and the heavy readout of 4608x2592.
 fast_sensor_size = None
 try:
     modes = list(picam2.sensor_modes)
@@ -439,7 +443,7 @@ def camera_capture():
 
 
 def gui_display_worker():
-    """Luồng vẽ cửa sổ OpenCV độc lập hoàn toàn để XWayland/VNC không bao giờ làm chậm luồng AI."""
+    """Independent OpenCV window thread so XWayland/VNC never slows down the AI loop."""
     rendered_seq = 0
 
     while not stop_event.is_set():
@@ -572,7 +576,7 @@ try:
 
     while not stop_event.is_set():
 
-        # 1. Chờ khung hình mới từ luồng Camera
+        # 1. Wait for a new frame from the camera thread
         with frame_cond:
             if latest_frame_seq == processed_seq:
                 frame_cond.wait(timeout=0.04)
@@ -583,7 +587,7 @@ try:
             frame = latest_frame
             processed_seq = latest_frame_seq
 
-        # 2. Kiểm tra trạng thái bật/tạm dừng AI từ Web Dashboard
+        # 2. Check AI enable/pause state coming from the web dashboard
         if not esp32.is_detection_enabled():
             _publish_gui_frame(frame, [], None, True)
             time.sleep(0.03)
@@ -591,11 +595,9 @@ try:
             fps_start = time.perf_counter()
             continue
 
-        # 3. Suy luận AI tốc độ cao
+        # 3. High-speed AI inference (all objects in the frame)
         t0 = time.perf_counter()
 
-        class_id = None
-        confidence = None
         detections = []
         fallback_results = None
 
@@ -606,10 +608,6 @@ try:
                 iou_thres=IOU_THRESHOLD,
                 max_det=MAX_DETECTIONS,
             )
-            if detections:
-                best_det = detections[0]
-                class_id = best_det["class_id"]
-                confidence = best_det["conf"]
         else:
             fallback_results = yolo_fallback.predict(
                 source=frame,
@@ -618,18 +616,26 @@ try:
                 verbose=False,
                 max_det=MAX_DETECTIONS,
             )
-            if fallback_results[0].boxes is not None and len(fallback_results[0].boxes) > 0:
-                boxes = fallback_results[0].boxes
-                best_idx = int(boxes.conf.argmax().item())
-                best_conf = float(boxes.conf[best_idx].item())
-                if best_conf >= CONF_THRESHOLD:
-                    class_id = int(boxes.cls[best_idx].item())
-                    confidence = best_conf
+            boxes = fallback_results[0].boxes
+            if boxes is not None and len(boxes) > 0:
+                for i in range(len(boxes)):
+                    cf = float(boxes.conf[i].item())
+                    if cf < CONF_THRESHOLD:
+                        continue
+                    xyxy = boxes.xyxy[i].tolist()
+                    cid = int(boxes.cls[i].item())
+                    detections.append({
+                        "class_id": cid,
+                        "name": CLASS_NAMES.get(cid, f"Class_{cid}"),
+                        "conf": cf,
+                        "xyxy": (int(xyxy[0]), int(xyxy[1]), int(xyxy[2]), int(xyxy[3])),
+                    })
+                detections.sort(key=lambda d: d["conf"], reverse=True)
 
         t1 = time.perf_counter()
         inference_ms = (t1 - t0) * 1000.0
 
-        # 4. Tính toán FPS thực tế
+        # 4. Actual FPS measurement
         fps_counter += 1
         elapsed = time.perf_counter() - fps_start
         if elapsed >= 1.0:
@@ -637,13 +643,29 @@ try:
             fps_counter = 0
             fps_start = time.perf_counter()
 
-        # 5. Cập nhật trạng thái xuống ESP32 & chụp Snapshot khi xác nhận vật thể
-        def capture_confirmed_snapshot(_cid, shape_name, conf_val):
+        # 5. Update tracker/ESP32 and capture a per-object snapshot on confirmation
+        def capture_confirmed_snapshot(_cid, shape_name, conf_val, object_id=None, xyxy=None):
             if save_snapshot_fn is None:
                 return None
             if detector is not None:
-                best_only = detections[:1] if detections else []
-                snap_vis = draw_detections_fast(frame, best_only, line_width=2)
+                if xyxy is not None:
+                    match = dict(
+                        class_id=_cid,
+                        name=shape_name or CLASS_NAMES.get(_cid, "Object"),
+                        conf=float(conf_val or 0.0),
+                        xyxy=tuple(xyxy),
+                    )
+                    snap_dets = [match]
+                else:
+                    snap_dets = detections[:1] if detections else []
+                snap_vis = draw_detections_fast(frame, snap_dets, line_width=2)
+                if object_id is not None and snap_dets:
+                    x1, y1, x2, y2 = snap_dets[0]["xyxy"]
+                    color = SHAPE_COLORS_BGR.get(_cid, (0, 220, 120))
+                    id_text = f"ID #{object_id}"
+                    (iw, ih), _ = cv2.getTextSize(id_text, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+                    cv2.rectangle(snap_vis, (x1, min(y2 + ih + 10, snap_vis.shape[0] - 1)), (x1 + iw + 12, min(y2 + ih + 12, snap_vis.shape[0])), color, -1)
+                    cv2.putText(snap_vis, id_text, (x1 + 6, min(y2 + ih + 6, snap_vis.shape[0] - 2)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
             else:
                 snap_vis = fallback_results[0].plot(
                     boxes=True,
@@ -655,7 +677,8 @@ try:
 
             h_img, w_img = snap_vis.shape[:2]
             conf_pct = int(round(float(conf_val or 0.0) * 100))
-            stamp_text = f"{shape_name or 'Object'} ({conf_pct}%) | {time.strftime('%d/%m/%Y %H:%M:%S')}"
+            id_part = f" #{object_id}" if object_id is not None else ""
+            stamp_text = f"{shape_name or 'Object'}{id_part} ({conf_pct}%) | {time.strftime('%d/%m/%Y %H:%M:%S')}"
             overlay = snap_vis.copy()
             cv2.rectangle(overlay, (0, max(0, h_img - 28)), (w_img, h_img), (15, 23, 42), -1)
             cv2.addWeighted(overlay, 0.68, snap_vis, 0.32, 0, snap_vis)
@@ -687,14 +710,13 @@ try:
             return saved["url"]
 
         esp32.update_detection(
-            class_id,
-            confidence=confidence,
+            detections,
             fps=display_fps if display_fps > 0 else None,
             inference_ms=inference_ms,
             snapshot_fn=capture_confirmed_snapshot,
         )
 
-        # 6. Đẩy sang luồng vẽ cửa sổ bất đồng bộ (0 ms chờ XWayland/VNC)
+        # 6. Hand off to the GUI thread asynchronously (0 ms wait on XWayland/VNC)
         if SHOW_GUI:
             fb_plot = (
                 fallback_results[0].plot(

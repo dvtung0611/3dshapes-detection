@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Trạm Phân Loại Thông Minh | 3dshapes-detection.online</title>
-    <link rel="stylesheet" href="static/css/style.css?v=20261207b" />
+    <title>Smart Sorting Station | 3dshapes-detection.online</title>
+    <link rel="stylesheet" href="static/css/style.css?v=20261220a" />
 </head>
 <body>
     <!-- AMBIENT SKY BACKGROUND ORBS -->
@@ -29,7 +29,7 @@
                     </svg>
                 </div>
                 <div>
-                    <h1>Trạm Phân Loại Thông Minh</h1>
+                    <h1>Smart Sorting Station</h1>
                     <p class="subtitle">3dshapes-detection.online &bull; Raspberry Pi 5 &amp; ESP32-S3</p>
                 </div>
             </div>
@@ -37,28 +37,28 @@
             <div class="header-actions">
                 <!-- Connection & Latency Pill -->
                 <div class="status-pills">
-                    <span id="web-conn-badge" class="pill pill-connecting" title="Trạng thái kết nối thời gian thực với Raspberry Pi">
+                    <span id="web-conn-badge" class="pill pill-connecting" title="Realtime connection status with the Raspberry Pi">
                         <span class="dot"></span>
-                        <span id="web-conn-text">Đang kết nối...</span>
+                        <span id="web-conn-text">Connecting...</span>
                         <span id="latency-tag" class="latency-tag" style="display: none;">-- ms</span>
                     </span>
 
-                    <span id="esp32-conn-badge" class="pill pill-offline" title="Trạng thái kết nối mạch điều khiển băng tải ESP32-S3">
+                    <span id="esp32-conn-badge" class="pill pill-offline" title="Connection status of the ESP32-S3 conveyor controller">
                         <span class="dot"></span>
-                        <span id="esp32-conn-text">Mạch: Chờ tín hiệu</span>
+                        <span id="esp32-conn-text">Board: Waiting for signal</span>
                     </span>
                 </div>
 
                 <!-- Connect Pi Hub Button -->
-                <button id="btn-server-cfg" class="btn-chip btn-chip-sky" type="button" style="display: none;" title="Kết nối tới Raspberry Pi thật qua Internet hoặc chuyển chế độ Demo">
+                <button id="btn-server-cfg" class="btn-chip btn-chip-sky" type="button" style="display: none;" title="Connect to the real Raspberry Pi over the Internet or switch to Demo mode">
                     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                         <path d="M3.5 8.5a9 9 0 0 1 13 0M6.3 11.5a5 5 0 0 1 7.4 0M10 14.8h.01" stroke-linecap="round" />
                     </svg>
-                    <span id="btn-server-cfg-label">Kết nối Pi thật</span>
+                    <span id="btn-server-cfg-label">Connect real Pi</span>
                 </button>
 
                 <!-- Theme Toggle (Daylight Sky / Aurora Night) -->
-                <button id="btn-theme-toggle" class="btn-icon-circle" type="button" title="Chuyển đổi giao diện Sáng / Ban đêm" aria-label="Đổi giao diện Sáng hoặc Tối">
+                <button id="btn-theme-toggle" class="btn-icon-circle" type="button" title="Switch Light / Dark theme" aria-label="Switch Light or Dark theme">
                     <svg id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display: none;">
                         <circle cx="12" cy="12" r="4.5" />
                         <path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77" stroke-linecap="round" />
@@ -71,63 +71,63 @@
                 <!-- Account / Operator Bar -->
                 <div class="auth-bar">
                     <span id="auth-role-badge" class="pill pill-guest">
-                        <span id="auth-role-text">Khách xem</span>
+                        <span id="auth-role-text">Guest</span>
                     </span>
                     <button id="btn-login" class="btn-primary-pill" type="button">
-                        Đăng nhập
+                        Sign in
                     </button>
                     <button id="btn-logout" class="btn-ghost-pill" type="button" style="display: none;">
-                        Đăng xuất
+                        Sign out
                     </button>
                 </div>
             </div>
         </header>
 
         <!-- FRIENDLY GUEST BANNER -->
-        <div id="guest-banner" class="guest-banner" role="region" aria-label="Thông báo chế độ khách">
+        <div id="guest-banner" class="guest-banner" role="region" aria-label="Guest mode notice">
             <div class="guest-banner-left">
                 <span class="guest-icon" aria-hidden="true">👋</span>
                 <p>
-                    Bạn đang ghé thăm ở <strong>chế độ Khách xem trực tiếp</strong>.
-                    Đăng nhập tài khoản vận hành để chạm bật/tắt băng tải, điều chỉnh nhịp độ và quản lý mẻ hàng.
+                    You are visiting in <strong>live Guest mode</strong>.
+                    Sign in with an operator account to start/stop the conveyor, adjust speed and manage batches.
                 </p>
             </div>
             <button id="btn-banner-login" type="button" class="btn-banner-cta">
-                Mở khóa điều khiển
+                Unlock controls
             </button>
         </div>
 
         <!-- WEATHER-INSPIRED HERO ATMOSPHERE & LIVE AI VISION -->
-        <section id="hero-card" class="hero-card mood-calm" aria-label="Tổng quan trạng thái hệ thống">
+        <section id="hero-card" class="hero-card mood-calm" aria-label="System status overview">
             <div class="hero-main">
                 <div class="hero-time-row">
-                    <span id="greeting-text" class="greeting-badge">Xin chào buổi chiều</span>
+                    <span id="greeting-text" class="greeting-badge">Good afternoon</span>
                     <span class="time-divider">&bull;</span>
                     <time id="live-clock" class="live-clock">--:--</time>
                 </div>
 
-                <h2 id="hero-headline" class="hero-headline">Hệ thống đang nghỉ ngơi</h2>
+                <h2 id="hero-headline" class="hero-headline">System is resting</h2>
                 <p id="hero-summary" class="hero-summary">
-                    Băng tải hiện đang tạm dừng. Chạm vào thẻ <strong>Băng tải chuyền</strong> bên dưới bất cứ lúc nào để bắt đầu phân loại.
+                    The conveyor is paused. Tap the <strong>Conveyor belt</strong> tile below at any time to start sorting.
                 </p>
 
                 <!-- Weather-App Style Mini Metric Chips -->
                 <div class="weather-metrics">
                     <div class="metric-chip">
-                        <span class="metric-label">Nhịp băng tải</span>
+                        <span class="metric-label">Belt speed</span>
                         <strong id="hero-speed-metric" class="metric-val">0.00 m/s</strong>
                     </div>
                     <div class="metric-chip">
-                        <span class="metric-label">Mắt thần AI</span>
-                        <strong id="detect-conn-text" class="metric-val">Đang bật</strong>
+                        <span class="metric-label">AI vision</span>
+                        <strong id="detect-conn-text" class="metric-val">Enabled</strong>
                     </div>
                     <div class="metric-chip">
-                        <span class="metric-label">Hiệu năng xử lý</span>
-                        <strong id="ai-perf-metric" class="metric-val">Sẵn sàng</strong>
+                        <span class="metric-label">Processing performance</span>
+                        <strong id="ai-perf-metric" class="metric-val">Ready</strong>
                     </div>
                     <div class="metric-chip">
-                        <span class="metric-label">Đang trên băng</span>
-                        <strong id="in-transit-metric" class="metric-val">0 vật thể</strong>
+                        <span class="metric-label">On the belt</span>
+                        <strong id="in-transit-metric" class="metric-val">0 objects</strong>
                     </div>
                 </div>
             </div>
@@ -137,11 +137,11 @@
                 <div class="vision-top">
                     <span class="vision-title">
                         <span id="detect-conn-badge" class="vision-dot dot-online"></span>
-                        Góc nhìn Camera AI
+                        AI Camera View
                     </span>
                     <div class="vision-badges">
-                        <span id="snapshot-count-badge" class="snapshot-count-pill" title="Số ảnh snapshot đang lưu trong thư mục riêng trên Raspberry Pi (Tối đa 10.000 ảnh)">0 / 10.000 ảnh</span>
-                        <span id="vision-conf-badge" class="vision-conf">Trực tiếp</span>
+                        <span id="snapshot-count-badge" class="snapshot-count-pill" title="Snapshots stored in the dedicated folder on the Raspberry Pi (max 10,000 images)">0 / 10,000 images</span>
+                        <span id="vision-conf-badge" class="vision-conf">Live</span>
                     </div>
                 </div>
 
@@ -160,16 +160,26 @@
                         id="vision-snap-btn"
                         class="vision-snap-box"
                         style="display: none;"
-                        title="Chạm để phóng to ảnh chụp vật thể vừa nhận diện"
+                        title="Tap to zoom the snapshot of the object just detected"
                     >
-                        <img id="vision-snap-img" alt="Ảnh snapshot vật thể từ Camera AI" decoding="async" />
-                        <span id="vision-snap-caption" class="vision-snap-caption">Ảnh chụp mới nhất</span>
+                        <img id="vision-snap-img" alt="Object snapshot from the AI camera" decoding="async" />
+                        <span id="vision-snap-caption" class="vision-snap-caption">Latest snapshot</span>
                     </button>
                 </div>
 
                 <div class="vision-text-group">
-                    <strong id="vision-status-title" class="vision-status-title">Đang quan sát vùng nhận diện</strong>
-                    <span id="vision-status-sub" class="vision-status-sub">Đưa khối 3D vào dưới camera để nhận diện &amp; chụp snapshot tức thì</span>
+                    <strong id="vision-status-title" class="vision-status-title">Watching the detection zone</strong>
+                    <span id="vision-status-sub" class="vision-status-sub">Place a 3D shape under the camera to detect it and capture a snapshot instantly</span>
+                </div>
+
+                <div id="active-objects" class="active-objects" aria-live="polite">
+                    <div class="active-objects-head">
+                        <span class="active-objects-title">Active objects</span>
+                        <span id="active-objects-count" class="active-objects-count">0</span>
+                    </div>
+                    <ul id="active-objects-list" class="active-objects-list">
+                        <li class="active-objects-empty">No objects on the line</li>
+                    </ul>
                 </div>
             </div>
         </section>
@@ -180,16 +190,16 @@
             <section class="glass-panel controls-panel" aria-labelledby="controls-heading">
                 <div class="panel-head">
                     <div>
-                        <h2 id="controls-heading">Điều Khiển Thiết Bị</h2>
-                        <p class="panel-sub">Chạm nhẹ như công tắc nhà thông minh &bull; Phản hồi tức thì</p>
+                        <h2 id="controls-heading">Device Controls</h2>
+                        <p class="panel-sub">Tap like a smart-home switch &bull; Instant feedback</p>
                     </div>
-                    <span id="mode-badge" class="state-pill state-stopped">Đang nghỉ</span>
+                    <span id="mode-badge" class="state-pill state-stopped">Idle</span>
                 </div>
 
                 <!-- 2 SMART HOME INTERACTIVE TILES (APPLE HOME / GOOGLE HOME STYLE) -->
                 <div class="device-tiles">
                     <!-- TILE 1: SMART CONVEYOR -->
-                    <div id="tile-conveyor" class="device-tile is-off" role="group" aria-label="Công tắc Băng tải chuyền">
+                    <div id="tile-conveyor" class="device-tile is-off" role="group" aria-label="Conveyor belt switch">
                         <div class="tile-top">
                             <div class="tile-icon tile-icon-conveyor" aria-hidden="true">
                                 <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2">
@@ -204,29 +214,29 @@
                                 class="smart-switch"
                                 data-requires-auth="true"
                                 aria-pressed="false"
-                                title="Chạm để Bật hoặc Dừng băng tải"
+                                title="Tap to start or stop the conveyor"
                             >
                                 <span class="switch-thumb"></span>
                             </button>
                         </div>
 
                         <div class="tile-body">
-                            <span class="tile-name">Băng tải chuyền</span>
-                            <span id="conveyor-status-text" class="tile-state">Đang nghỉ</span>
+                            <span class="tile-name">Conveyor belt</span>
+                            <span id="conveyor-status-text" class="tile-state">Idle</span>
                         </div>
 
                         <div class="tile-quick-actions">
-                            <button type="button" id="btn-conveyor-start" class="mini-action-btn" data-requires-auth="true" title="Khởi động băng tải">
-                                Chạy
+                            <button type="button" id="btn-conveyor-start" class="mini-action-btn" data-requires-auth="true" title="Start the conveyor">
+                                Run
                             </button>
-                            <button type="button" id="btn-conveyor-stop" class="mini-action-btn is-current" data-requires-auth="true" title="Dừng băng tải an toàn">
-                                Dừng
+                            <button type="button" id="btn-conveyor-stop" class="mini-action-btn is-current" data-requires-auth="true" title="Stop the conveyor safely">
+                                Stop
                             </button>
                         </div>
                     </div>
 
                     <!-- TILE 2: SMART AI VISION -->
-                    <div id="tile-detection" class="device-tile is-on-violet" role="group" aria-label="Công tắc Mắt thần nhận diện AI">
+                    <div id="tile-detection" class="device-tile is-on-violet" role="group" aria-label="AI vision switch">
                         <div class="tile-top">
                             <div class="tile-icon tile-icon-ai" aria-hidden="true">
                                 <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2">
@@ -240,23 +250,23 @@
                                 class="smart-switch is-on"
                                 data-requires-auth="true"
                                 aria-pressed="true"
-                                title="Chạm để Bật hoặc Tạm nghỉ nhận diện AI (Băng tải vẫn chạy bình thường)"
+                                title="Tap to enable or pause AI detection (the conveyor keeps running)"
                             >
                                 <span class="switch-thumb"></span>
                             </button>
                         </div>
 
                         <div class="tile-body">
-                            <span class="tile-name">Mắt thần AI</span>
-                            <span id="detection-status-text" class="tile-state">Đang quan sát</span>
+                            <span class="tile-name">AI vision</span>
+                            <span id="detection-status-text" class="tile-state">Watching</span>
                         </div>
 
                         <div class="tile-quick-actions">
-                            <button type="button" id="btn-detection-start" class="mini-action-btn is-current" data-requires-auth="true" title="Bật nhận diện vật thể 3D">
-                                Bật AI
+                            <button type="button" id="btn-detection-start" class="mini-action-btn is-current" data-requires-auth="true" title="Enable 3D object detection">
+                                AI on
                             </button>
-                            <button type="button" id="btn-detection-stop" class="mini-action-btn" data-requires-auth="true" title="Tạm dừng AI nhưng băng tải vẫn chạy">
-                                Tạm nghỉ
+                            <button type="button" id="btn-detection-stop" class="mini-action-btn" data-requires-auth="true" title="Pause AI while the conveyor keeps running">
+                                Pause
                             </button>
                         </div>
                     </div>
@@ -266,18 +276,18 @@
                 <div class="breeze-speed-card">
                     <div class="breeze-top">
                         <div>
-                            <span class="breeze-label">Vận tốc dòng chảy băng tải</span>
+                            <span class="breeze-label">Conveyor belt speed</span>
                             <div class="breeze-reading">
                                 <span id="speed-value">0.00</span>
                                 <small>m/s</small>
-                                <span id="speed-pwm-tag" class="pwm-chip">Tiêu chuẩn &bull; 0%</span>
+                                <span id="speed-pwm-tag" class="pwm-chip">Standard &bull; 0%</span>
                             </div>
-                            <p id="speed-state-label" class="breeze-desc">Đã dừng &bull; Chọn sẵn mức Tiêu chuẩn</p>
+                            <p id="speed-state-label" class="breeze-desc">Stopped &bull; Standard preset selected</p>
                         </div>
 
                         <!-- Compact Smooth Arc Gauge -->
                         <div class="mini-gauge-wrap">
-                            <svg class="speed-gauge" viewBox="0 0 240 148" aria-label="Đồng hồ vận tốc băng tải">
+                            <svg class="speed-gauge" viewBox="0 0 240 148" aria-label="Conveyor speed gauge">
                                 <defs>
                                     <linearGradient id="gaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                                         <stop offset="0%" stop-color="#38bdf8" />
@@ -317,27 +327,27 @@
                     </div>
 
                     <!-- 3 Smart Fan-like Speed Presets -->
-                    <div class="presets-header">Chọn chế độ vận tốc</div>
-                    <div class="speed-presets" role="group" aria-label="Chọn chế độ tốc độ băng tải">
-                        <button type="button" class="preset-btn" data-level="slow" id="preset-slow" data-requires-auth="true" title="Chế độ Êm ái (Slow - 50% PWM)">
+                    <div class="presets-header">Choose a speed mode</div>
+                    <div class="speed-presets" role="group" aria-label="Choose a conveyor speed mode">
+                        <button type="button" class="preset-btn" data-level="slow" id="preset-slow" data-requires-auth="true" title="Smooth mode (Slow - 30% PWM)">
                             <span class="preset-emoji" aria-hidden="true">🌿</span>
-                            <span class="preset-name">Êm ái</span>
-                            <span class="preset-ms" id="preset-slow-ms">0.10 m/s</span>
-                            <span class="preset-pwm">Slow &bull; 50%</span>
+                            <span class="preset-name">Smooth</span>
+                            <span class="preset-ms" id="preset-slow-ms">0.06 m/s</span>
+                            <span class="preset-pwm">Slow &bull; 30%</span>
                         </button>
 
-                        <button type="button" class="preset-btn active" data-level="medium" id="preset-medium" data-requires-auth="true" title="Chế độ Tiêu chuẩn (Medium - 65% PWM)">
+                        <button type="button" class="preset-btn active" data-level="medium" id="preset-medium" data-requires-auth="true" title="Standard mode (Medium - 60% PWM)">
                             <span class="preset-emoji" aria-hidden="true">⚡</span>
-                            <span class="preset-name">Tiêu chuẩn</span>
-                            <span class="preset-ms" id="preset-medium-ms">0.13 m/s</span>
-                            <span class="preset-pwm">Medium &bull; 65%</span>
+                            <span class="preset-name">Standard</span>
+                            <span class="preset-ms" id="preset-medium-ms">0.12 m/s</span>
+                            <span class="preset-pwm">Medium &bull; 60%</span>
                         </button>
 
-                        <button type="button" class="preset-btn" data-level="fast" id="preset-fast" data-requires-auth="true" title="Chế độ Tăng tốc (Fast - 80% PWM)">
+                        <button type="button" class="preset-btn" data-level="fast" id="preset-fast" data-requires-auth="true" title="Fast mode (Fast - 90% PWM)">
                             <span class="preset-emoji" aria-hidden="true">🚀</span>
-                            <span class="preset-name">Tăng tốc</span>
-                            <span class="preset-ms" id="preset-fast-ms">0.16 m/s</span>
-                            <span class="preset-pwm">Fast &bull; 80%</span>
+                            <span class="preset-name">Fast</span>
+                            <span class="preset-ms" id="preset-fast-ms">0.18 m/s</span>
+                            <span class="preset-pwm">Fast &bull; 90%</span>
                         </button>
                     </div>
                 </div>
@@ -347,17 +357,17 @@
             <section class="glass-panel counts-panel" aria-labelledby="counts-heading">
                 <div class="panel-head">
                     <div>
-                        <h2 id="counts-heading">Khay Phân Loại Vật Thể</h2>
-                        <p class="panel-sub">Sản lượng thực tế đã được đưa vào từng khay hàng</p>
+                        <h2 id="counts-heading">Sorted Shape Trays</h2>
+                        <p class="panel-sub">Actual number of items delivered into each tray</p>
                     </div>
 
                     <div class="harvest-actions">
                         <div class="total-badge">
-                            <span>Tổng cộng</span>
+                            <span>Total</span>
                             <strong id="count-total">0</strong>
                         </div>
-                        <button id="btn-reset" class="btn-reset-soft" type="button" data-requires-auth="true" title="Làm mới bộ đếm để bắt đầu mẻ hàng mới">
-                            Làm mới mẻ
+                        <button id="btn-reset" class="btn-reset-soft" type="button" data-requires-auth="true" title="Reset counters to start a new batch">
+                            New batch
                         </button>
                     </div>
                 </div>
@@ -373,13 +383,13 @@
                                     <line x1="28" y1="24" x2="28" y2="40" />
                                 </svg>
                             </div>
-                            <span class="tray-tag" id="tray-Cuboid">Khay số 1</span>
+                            <span class="tray-tag" id="tray-Cuboid">Tray 1</span>
                         </div>
 
                         <div class="shape-main-row">
                             <div class="shape-info">
-                                <h3>Hình hộp chữ nhật</h3>
-                                <span class="shape-en">Cuboid &bull; Xilanh 1</span>
+                                <h3>Rectangular prism</h3>
+                                <span class="shape-en">Cuboid &bull; Cylinder 1</span>
                             </div>
                             <div class="shape-count" id="count-Cuboid">0</div>
                         </div>
@@ -390,17 +400,17 @@
                                 class="shape-snap-thumb-btn"
                                 id="snap-btn-Cuboid"
                                 disabled
-                                title="Chạm để phóng to ảnh chụp Hình hộp chữ nhật"
+                                title="Tap to zoom the rectangular prism snapshot"
                             >
-                                <img id="snap-img-Cuboid" class="shape-snap-img" alt="Ảnh chụp Hình hộp chữ nhật" style="display: none;" decoding="async" />
+                                <img id="snap-img-Cuboid" class="shape-snap-img" alt="Rectangular prism snapshot" style="display: none;" decoding="async" />
                                 <span id="snap-empty-Cuboid" class="shape-snap-placeholder" aria-hidden="true">📷</span>
                                 <span class="shape-snap-zoom" aria-hidden="true">🔍</span>
                             </button>
                             <div class="shape-snap-meta">
-                                <strong id="snap-title-Cuboid" class="shape-snap-title">Chưa có ảnh chụp</strong>
-                                <span id="snap-sub-Cuboid" class="shape-snap-sub">Tự động lưu khi nhận diện khối hộp</span>
+                                <strong id="snap-title-Cuboid" class="shape-snap-title">No snapshot yet</strong>
+                                <span id="snap-sub-Cuboid" class="shape-snap-sub">Saved automatically when a cuboid is detected</span>
                                 <button type="button" id="btn-all-snaps-Cuboid" class="shape-view-all-btn" data-filter-shape="Cuboid" style="display: none;">
-                                    Xem toàn bộ 0 ảnh &rarr;
+                                    View all 0 images &rarr;
                                 </button>
                             </div>
                         </div>
@@ -409,7 +419,7 @@
                             <div class="progress-fill" id="bar-Cuboid" style="width: 0%"></div>
                         </div>
                         <div class="shape-footer">
-                            <span class="shape-share" id="share-Cuboid">Chưa có vật phẩm</span>
+                            <span class="shape-share" id="share-Cuboid">No items yet</span>
                             <span class="shape-live-tag" id="live-tag-Cuboid"></span>
                         </div>
                     </article>
@@ -424,13 +434,13 @@
                                     <line x1="24" y1="24" x2="24" y2="42" />
                                 </svg>
                             </div>
-                            <span class="tray-tag" id="tray-Cube">Khay số 3</span>
+                            <span class="tray-tag" id="tray-Cube">Tray 3</span>
                         </div>
 
                         <div class="shape-main-row">
                             <div class="shape-info">
-                                <h3>Hình lập phương</h3>
-                                <span class="shape-en">Cube &bull; Xilanh 3</span>
+                                <h3>Cube</h3>
+                                <span class="shape-en">Cube &bull; Cylinder 3</span>
                             </div>
                             <div class="shape-count" id="count-Cube">0</div>
                         </div>
@@ -441,17 +451,17 @@
                                 class="shape-snap-thumb-btn"
                                 id="snap-btn-Cube"
                                 disabled
-                                title="Chạm để phóng to ảnh chụp Hình lập phương"
+                                title="Tap to zoom the cube snapshot"
                             >
-                                <img id="snap-img-Cube" class="shape-snap-img" alt="Ảnh chụp Hình lập phương" style="display: none;" decoding="async" />
+                                <img id="snap-img-Cube" class="shape-snap-img" alt="Cube snapshot" style="display: none;" decoding="async" />
                                 <span id="snap-empty-Cube" class="shape-snap-placeholder" aria-hidden="true">📷</span>
                                 <span class="shape-snap-zoom" aria-hidden="true">🔍</span>
                             </button>
                             <div class="shape-snap-meta">
-                                <strong id="snap-title-Cube" class="shape-snap-title">Chưa có ảnh chụp</strong>
-                                <span id="snap-sub-Cube" class="shape-snap-sub">Tự động lưu khi nhận diện lập phương</span>
+                                <strong id="snap-title-Cube" class="shape-snap-title">No snapshot yet</strong>
+                                <span id="snap-sub-Cube" class="shape-snap-sub">Saved automatically when a cube is detected</span>
                                 <button type="button" id="btn-all-snaps-Cube" class="shape-view-all-btn" data-filter-shape="Cube" style="display: none;">
-                                    Xem toàn bộ 0 ảnh &rarr;
+                                    View all 0 images &rarr;
                                 </button>
                             </div>
                         </div>
@@ -460,7 +470,7 @@
                             <div class="progress-fill" id="bar-Cube" style="width: 0%"></div>
                         </div>
                         <div class="shape-footer">
-                            <span class="shape-share" id="share-Cube">Chưa có vật phẩm</span>
+                            <span class="shape-share" id="share-Cube">No items yet</span>
                             <span class="shape-live-tag" id="live-tag-Cube"></span>
                         </div>
                     </article>
@@ -474,13 +484,13 @@
                                     <path d="M10 12V34C10 37.3 16.3 40 24 40C31.7 40 38 37.3 38 34V12" fill="currentColor" fill-opacity="0.12" />
                                 </svg>
                             </div>
-                            <span class="tray-tag" id="tray-Cylinder">Khay số 2</span>
+                            <span class="tray-tag" id="tray-Cylinder">Tray 2</span>
                         </div>
 
                         <div class="shape-main-row">
                             <div class="shape-info">
-                                <h3>Hình trụ tròn</h3>
-                                <span class="shape-en">Cylinder &bull; Xilanh 2</span>
+                                <h3>Cylinder</h3>
+                                <span class="shape-en">Cylinder &bull; Cylinder 2</span>
                             </div>
                             <div class="shape-count" id="count-Cylinder">0</div>
                         </div>
@@ -491,17 +501,17 @@
                                 class="shape-snap-thumb-btn"
                                 id="snap-btn-Cylinder"
                                 disabled
-                                title="Chạm để phóng to ảnh chụp Hình trụ tròn"
+                                title="Tap to zoom the cylinder snapshot"
                             >
-                                <img id="snap-img-Cylinder" class="shape-snap-img" alt="Ảnh chụp Hình trụ tròn" style="display: none;" decoding="async" />
+                                <img id="snap-img-Cylinder" class="shape-snap-img" alt="Cylinder snapshot" style="display: none;" decoding="async" />
                                 <span id="snap-empty-Cylinder" class="shape-snap-placeholder" aria-hidden="true">📷</span>
                                 <span class="shape-snap-zoom" aria-hidden="true">🔍</span>
                             </button>
                             <div class="shape-snap-meta">
-                                <strong id="snap-title-Cylinder" class="shape-snap-title">Chưa có ảnh chụp</strong>
-                                <span id="snap-sub-Cylinder" class="shape-snap-sub">Tự động lưu khi nhận diện hình trụ</span>
+                                <strong id="snap-title-Cylinder" class="shape-snap-title">No snapshot yet</strong>
+                                <span id="snap-sub-Cylinder" class="shape-snap-sub">Saved automatically when a cylinder is detected</span>
                                 <button type="button" id="btn-all-snaps-Cylinder" class="shape-view-all-btn" data-filter-shape="Cylinder" style="display: none;">
-                                    Xem toàn bộ 0 ảnh &rarr;
+                                    View all 0 images &rarr;
                                 </button>
                             </div>
                         </div>
@@ -510,7 +520,7 @@
                             <div class="progress-fill" id="bar-Cylinder" style="width: 0%"></div>
                         </div>
                         <div class="shape-footer">
-                            <span class="shape-share" id="share-Cylinder">Chưa có vật phẩm</span>
+                            <span class="shape-share" id="share-Cylinder">No items yet</span>
                             <span class="shape-live-tag" id="live-tag-Cylinder"></span>
                         </div>
                     </article>
@@ -521,37 +531,37 @@
             <section class="glass-panel gallery-panel" id="gallery-panel" aria-labelledby="gallery-heading">
                 <div class="panel-head">
                     <div>
-                        <h2 id="gallery-heading">Kho Ảnh Toàn Bộ Vật Thể Đã Chụp</h2>
-                        <p class="panel-sub">Hiển thị đầy đủ 100% ảnh snapshot của mọi vật thể đi qua Camera AI trong mẻ hàng</p>
+                        <h2 id="gallery-heading">All Captured Object Snapshots</h2>
+                        <p class="panel-sub">Shows 100% of the snapshots of every object seen by the AI camera in this batch</p>
                     </div>
                     <div class="panel-head-tools">
-                        <span class="count-summary-pill" id="gallery-total-badge">Toàn bộ: 0 ảnh</span>
-                        <button type="button" id="btn-gallery-expand" class="btn-expand-toggle" title="Mở rộng toàn bộ ảnh ra hết trang hoặc thu gọn trong khung cuộn">
-                            Mở rộng hết trang
+                        <span class="count-summary-pill" id="gallery-total-badge">All: 0 images</span>
+                        <button type="button" id="btn-gallery-expand" class="btn-expand-toggle" title="Expand all images across the page or collapse them into a scrolling box">
+                            Expand all
                         </button>
                     </div>
                 </div>
 
-                <div class="history-toolbar" role="toolbar" aria-label="Bộ lọc kho ảnh vật thể">
+                <div class="history-toolbar" role="toolbar" aria-label="Object snapshot gallery filter">
                     <div class="filter-chips" id="gallery-filter-group">
                         <button type="button" class="filter-chip active" data-snap-filter="all">
-                            Tất cả <span class="chip-count" id="snap-cnt-all">0</span>
+                            All <span class="chip-count" id="snap-cnt-all">0</span>
                         </button>
                         <button type="button" class="filter-chip chip-cuboid" data-snap-filter="Cuboid">
-                            Hình hộp chữ nhật <span class="chip-count" id="snap-cnt-Cuboid">0</span>
+                            Rectangular prism <span class="chip-count" id="snap-cnt-Cuboid">0</span>
                         </button>
                         <button type="button" class="filter-chip chip-cube" data-snap-filter="Cube">
-                            Hình lập phương <span class="chip-count" id="snap-cnt-Cube">0</span>
+                            Cube <span class="chip-count" id="snap-cnt-Cube">0</span>
                         </button>
                         <button type="button" class="filter-chip chip-cylinder" data-snap-filter="Cylinder">
-                            Hình trụ tròn <span class="chip-count" id="snap-cnt-Cylinder">0</span>
+                            Cylinder <span class="chip-count" id="snap-cnt-Cylinder">0</span>
                         </button>
                     </div>
                 </div>
 
                 <div id="snapshot-gallery-wrap" class="snapshot-gallery-wrap">
                     <div id="snapshot-gallery" class="snapshot-gallery">
-                        <div class="gallery-empty">Chưa có ảnh vật thể nào trong mẻ này — Mọi vật thể được nhận diện sẽ tự động lưu và hiển thị đầy đủ ảnh tại đây!</div>
+                        <div class="gallery-empty">No object snapshots in this batch yet — every detected object is saved and shown here automatically!</div>
                     </div>
                 </div>
             </section>
@@ -560,12 +570,12 @@
             <section class="glass-panel activity-panel" aria-labelledby="activity-heading">
                 <div class="panel-head">
                     <div>
-                        <h2 id="activity-heading">Nhịp Đập Trạm Khí Nén &amp; Toàn Bộ Nhật Ký Vật Thể</h2>
-                        <p class="panel-sub">Hiển thị đầy đủ toàn bộ log nhận diện AI, ảnh chụp đi kèm và lịch sử đẩy vào khay của mọi vật thể</p>
+                        <h2 id="activity-heading">Pneumatic Station Activity &amp; Full Object Log</h2>
+                        <p class="panel-sub">Complete log of AI detections, attached snapshots and tray-push history for every object</p>
                     </div>
                     <div class="panel-head-tools">
-                        <span class="count-summary-pill" id="log-total-badge">Toàn bộ: 0 log</span>
-                        <code class="raw-feedback" id="last-raw-msg" title="Tín hiệu phản hồi gần nhất từ mạch điều khiển">Đang chờ hoạt động mới</code>
+                        <span class="count-summary-pill" id="log-total-badge">All: 0 log entries</span>
+                        <code class="raw-feedback" id="last-raw-msg" title="Latest feedback from the controller board">Waiting for new activity</code>
                     </div>
                 </div>
 
@@ -573,61 +583,61 @@
                 <div class="cylinder-strip">
                     <div class="cylinder-box" id="cyl-box-1">
                         <div class="cyl-header">
-                            <span class="cyl-name">Cánh tay Khay 1</span>
-                            <span class="cyl-lamp" id="cyl-lamp-1">Sẵn sàng</span>
+                            <span class="cyl-name">Tray 1 arm</span>
+                            <span class="cyl-lamp" id="cyl-lamp-1">Ready</span>
                         </div>
                         <div class="cyl-meta">
-                            Đón <strong id="cyl-class-1">Hình hộp chữ nhật</strong> &bull;
-                            <strong id="cyl-count-1">0</strong> lượt
+                            Sorts <strong id="cyl-class-1">Rectangular prism</strong> &bull;
+                            <strong id="cyl-count-1">0</strong> pushes
                         </div>
                     </div>
 
                     <div class="cylinder-box" id="cyl-box-2">
                         <div class="cyl-header">
-                            <span class="cyl-name">Cánh tay Khay 2</span>
-                            <span class="cyl-lamp" id="cyl-lamp-2">Sẵn sàng</span>
+                            <span class="cyl-name">Tray 2 arm</span>
+                            <span class="cyl-lamp" id="cyl-lamp-2">Ready</span>
                         </div>
                         <div class="cyl-meta">
-                            Đón <strong id="cyl-class-2">Hình trụ tròn</strong> &bull;
-                            <strong id="cyl-count-2">0</strong> lượt
+                            Sorts <strong id="cyl-class-2">Cylinder</strong> &bull;
+                            <strong id="cyl-count-2">0</strong> pushes
                         </div>
                     </div>
 
                     <div class="cylinder-box" id="cyl-box-3">
                         <div class="cyl-header">
-                            <span class="cyl-name">Cánh tay Khay 3</span>
-                            <span class="cyl-lamp" id="cyl-lamp-3">Sẵn sàng</span>
+                            <span class="cyl-name">Tray 3 arm</span>
+                            <span class="cyl-lamp" id="cyl-lamp-3">Ready</span>
                         </div>
                         <div class="cyl-meta">
-                            Đón <strong id="cyl-class-3">Hình lập phương</strong> &bull;
-                            <strong id="cyl-count-3">0</strong> lượt
+                            Sorts <strong id="cyl-class-3">Cube</strong> &bull;
+                            <strong id="cyl-count-3">0</strong> pushes
                         </div>
                     </div>
                 </div>
 
                 <!-- COMPLETE LOG FILTER & EXPAND TOOLBAR -->
-                <div class="history-toolbar log-toolbar" role="toolbar" aria-label="Bộ lọc toàn bộ nhật ký">
+                <div class="history-toolbar log-toolbar" role="toolbar" aria-label="Full log filter">
                     <div class="filter-chips" id="log-kind-group">
                         <button type="button" class="filter-chip active" data-log-kind="all">
-                            Tất cả nhật ký <span class="chip-count" id="log-cnt-all">0</span>
+                            All log entries <span class="chip-count" id="log-cnt-all">0</span>
                         </button>
                         <button type="button" class="filter-chip" data-log-kind="detect">
-                            AI nhận diện <span class="chip-count" id="log-cnt-detect">0</span>
+                            AI detected <span class="chip-count" id="log-cnt-detect">0</span>
                         </button>
                         <button type="button" class="filter-chip" data-log-kind="push">
-                            Đã phân loại <span class="chip-count" id="log-cnt-push">0</span>
+                            Sorted <span class="chip-count" id="log-cnt-push">0</span>
                         </button>
                     </div>
 
                     <div class="toolbar-right">
-                        <select id="log-shape-select" class="filter-select" aria-label="Lọc nhật ký theo loại hình khối">
-                            <option value="all">Mọi hình khối</option>
-                            <option value="Cuboid">Hình hộp chữ nhật</option>
-                            <option value="Cube">Hình lập phương</option>
-                            <option value="Cylinder">Hình trụ tròn</option>
+                        <select id="log-shape-select" class="filter-select" aria-label="Filter log by shape">
+                            <option value="all">All shapes</option>
+                            <option value="Cuboid">Rectangular prism</option>
+                            <option value="Cube">Cube</option>
+                            <option value="Cylinder">Cylinder</option>
                         </select>
-                        <button type="button" id="btn-log-expand" class="btn-expand-toggle" title="Mở rộng toàn bộ nhật ký ra hết trang hoặc thu gọn trong khung cuộn">
-                            Mở rộng hết trang
+                        <button type="button" id="btn-log-expand" class="btn-expand-toggle" title="Expand the full log across the page or collapse it into a scrolling box">
+                            Expand all
                         </button>
                     </div>
                 </div>
@@ -635,7 +645,7 @@
                 <!-- COMPLETE ACTIVITY TIMELINE (ALL LOGS + PHOTOS) -->
                 <div id="event-log-container" class="event-log-container">
                     <ul id="event-log" class="event-log">
-                        <li class="event-empty">Chưa có hoạt động nào trong phiên này — Hãy bật băng tải để bắt đầu!</li>
+                        <li class="event-empty">No activity in this session yet — Start the conveyor to begin!</li>
                     </ul>
                 </div>
             </section>
@@ -647,19 +657,19 @@
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="login-modal-title">
             <div class="modal-header">
                 <div>
-                    <h2 id="login-modal-title">Chào mừng người vận hành</h2>
-                    <p class="modal-subtitle">Đăng nhập để mở khóa toàn bộ công tắc điều khiển thông minh</p>
+                    <h2 id="login-modal-title">Welcome, operator</h2>
+                    <p class="modal-subtitle">Sign in to unlock all smart control switches</p>
                 </div>
-                <button type="button" id="btn-login-close" class="modal-close" aria-label="Đóng hộp thoại">&times;</button>
+                <button type="button" id="btn-login-close" class="modal-close" aria-label="Close dialog">&times;</button>
             </div>
 
             <div id="login-form" role="form">
                 <div class="form-field">
-                    <label for="login-username">Tên tài khoản</label>
+                    <label for="login-username">Username</label>
                     <input
                         type="text"
                         id="login-username"
-                        placeholder="Nhập tài khoản trên Pi..."
+                        placeholder="Enter the username from the Pi..."
                         autocomplete="off"
                         autocapitalize="off"
                         spellcheck="false"
@@ -669,37 +679,37 @@
                 </div>
 
                 <div class="form-field">
-                    <label for="login-password">Mật khẩu</label>
+                    <label for="login-password">Password</label>
                     <div class="password-input-wrap">
                         <input
                             type="text"
                             id="login-password"
                             class="pw-masked"
-                            placeholder="Nhập mật khẩu..."
+                            placeholder="Enter password..."
                             autocomplete="off"
                             autocapitalize="off"
                             spellcheck="false"
                             data-lpignore="true"
                             data-1p-ignore="true"
                         />
-                        <button type="button" id="btn-toggle-pw" class="btn-toggle-pw" title="Hiện hoặc ẩn mật khẩu">
-                            Hiện
+                        <button type="button" id="btn-toggle-pw" class="btn-toggle-pw" title="Show or hide the password">
+                            Show
                         </button>
                     </div>
                 </div>
 
                 <p id="login-demo-hint" class="login-demo-hint" style="display: none;">
-                    Bạn đang trải nghiệm <strong>Chế độ Mô phỏng trực quan</strong> — Nhấn <code>Đăng nhập</code> để thử toàn bộ công tắc ngay trên trình duyệt.
+                    You are in <strong>Visual Demo mode</strong> — press <code>Sign in</code> to try every switch right in the browser.
                 </p>
 
                 <div id="login-error" class="login-error" role="alert" style="display: none;"></div>
 
                 <div class="modal-actions">
                     <button type="button" id="btn-login-cancel" class="btn-modal-secondary">
-                        Tiếp tục xem
+                        Continue viewing
                     </button>
                     <button type="button" id="btn-login-submit" class="btn-modal-primary">
-                        Đăng nhập
+                        Sign in
                     </button>
                 </div>
             </div>
@@ -711,14 +721,14 @@
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="server-modal-title">
             <div class="modal-header">
                 <div>
-                    <h2 id="server-modal-title">Kết nối Trạm Raspberry Pi 5</h2>
-                    <p class="modal-subtitle">Địa chỉ tên miền chính thức của trạm Raspberry Pi 5 (qua Cloudflare Tunnel)</p>
+                    <h2 id="server-modal-title">Connect to the Raspberry Pi 5 Station</h2>
+                    <p class="modal-subtitle">Official domain of the Raspberry Pi 5 station (via Cloudflare Tunnel)</p>
                 </div>
-                <button type="button" id="btn-server-close" class="modal-close" aria-label="Đóng hộp thoại">&times;</button>
+                <button type="button" id="btn-server-close" class="modal-close" aria-label="Close dialog">&times;</button>
             </div>
 
             <div class="form-field">
-                <label for="server-url-input">Địa chỉ máy chủ Pi</label>
+                <label for="server-url-input">Pi server address</label>
                 <input
                     type="url"
                     id="server-url-input"
@@ -727,16 +737,16 @@
                     spellcheck="false"
                 />
                 <p class="field-help">
-                    Bạn cũng có thể truy cập trực tiếp tại <strong>https://3dshapes-detection.online</strong> để đạt tốc độ cao nhất.
+                    You can also open <strong>https://3dshapes-detection.online</strong> directly for the best speed.
                 </p>
             </div>
 
             <div class="modal-actions modal-actions-spread">
                 <button type="button" id="btn-server-demo" class="btn-modal-secondary">
-                    Chạy Demo mô phỏng
+                    Run demo simulation
                 </button>
                 <button type="button" id="btn-server-save" class="btn-modal-primary">
-                    Kết nối ngay
+                    Connect now
                 </button>
             </div>
         </div>
@@ -747,18 +757,18 @@
         <div class="modal-card modal-card-compact" role="dialog" aria-modal="true" aria-labelledby="reset-modal-title">
             <div class="modal-header">
                 <div>
-                    <h2 id="reset-modal-title">Bắt đầu mẻ hàng mới?</h2>
-                    <p class="modal-subtitle">Số lượng trong cả 3 khay, dòng thời gian và toàn bộ thư mục ảnh snapshot lưu trên Pi sẽ được xóa sạch về 0.</p>
+                    <h2 id="reset-modal-title">Start a new batch?</h2>
+                    <p class="modal-subtitle">Counts in all 3 trays, the timeline and the whole snapshot folder on the Pi will be cleared to 0.</p>
                 </div>
-                <button type="button" id="btn-reset-close" class="modal-close" aria-label="Đóng hộp thoại">&times;</button>
+                <button type="button" id="btn-reset-close" class="modal-close" aria-label="Close dialog">&times;</button>
             </div>
 
             <div class="modal-actions">
                 <button type="button" id="btn-reset-cancel" class="btn-modal-secondary">
-                    Giữ nguyên
+                    Keep as is
                 </button>
                 <button type="button" id="btn-reset-confirm" class="btn-modal-danger">
-                    Làm mới &amp; xóa ảnh
+                    Reset &amp; delete images
                 </button>
             </div>
         </div>
@@ -769,28 +779,28 @@
         <div class="modal-card modal-card-lightbox" role="dialog" aria-modal="true" aria-labelledby="snapshot-modal-title">
             <div class="modal-header">
                 <div>
-                    <h2 id="snapshot-modal-title">Ảnh chụp vật thể từ Camera AI</h2>
-                    <p id="snapshot-modal-meta" class="modal-subtitle">Chi tiết lần nhận diện</p>
+                    <h2 id="snapshot-modal-title">Object snapshot from the AI camera</h2>
+                    <p id="snapshot-modal-meta" class="modal-subtitle">Detection details</p>
                 </div>
-                <button type="button" id="btn-snapshot-close" class="modal-close" aria-label="Đóng ảnh phóng to">&times;</button>
+                <button type="button" id="btn-snapshot-close" class="modal-close" aria-label="Close zoomed image">&times;</button>
             </div>
 
             <div class="lightbox-frame">
-                <img id="snapshot-modal-img" alt="Ảnh phóng to vật thể nhận diện" />
+                <img id="snapshot-modal-img" alt="Zoomed snapshot of the detected object" />
             </div>
 
             <div id="lightbox-nav-bar" class="lightbox-nav-bar" style="display: none;">
                 <button type="button" id="btn-lightbox-prev" class="btn-modal-secondary btn-lightbox-nav">
-                    &larr; Ảnh trước
+                    &larr; Previous image
                 </button>
                 <span id="snapshot-modal-counter" class="lightbox-counter">1 / 1</span>
                 <button type="button" id="btn-lightbox-next" class="btn-modal-secondary btn-lightbox-nav">
-                    Ảnh tiếp &rarr;
+                    Next image &rarr;
                 </button>
             </div>
         </div>
     </div>
 
-    <script src="static/js/app.js?v=20261207b"></script>
+    <script src="static/js/app.js?v=20261220a"></script>
 </body>
 </html>

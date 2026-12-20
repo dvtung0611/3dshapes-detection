@@ -28,23 +28,32 @@
  * 1. HARDWARE PINOUT & TIMING CONFIGURATION
  *
  * Fixed cylinder assignment:
- *   - class_id "0" (Cuboid)   -> Sensor 1 (GPIO 1)  -> Xilanh 1 (GPIO 40)
- *   - class_id "1" (Cube)     -> Sensor 3 (GPIO 39) -> Xilanh 3 (GPIO 42)
- *   - class_id "2" (Cylinder) -> Sensor 2 (GPIO 21) -> Xilanh 2 (GPIO 41)
+ *   - class_id "0" (Cuboid)   -> Sensor 1 (GPIO 1)  -> Cylinder 1 (GPIO 40)
+ *   - class_id "1" (Cube)     -> Sensor 3 (GPIO 39) -> Cylinder 3 (GPIO 42)
+ *   - class_id "2" (Cylinder) -> Sensor 2 (GPIO 21) -> Cylinder 2 (GPIO 41)
+ *
+ * Multi-object countdown algorithm:
+ *   Each detected object is a node in a FIFO doubly-linked list. Its `count`
+ *   starts at its target cylinder number (Cuboid=1, Cylinder=2, Cube=3).
+ *   Every sensor the object passes decrements `count` by 1 (even if that
+ *   sensor is not its target). When `count` reaches 0 the cylinder of that
+ *   sensor is scheduled to push after the calibrated travel delay. If a
+ *   scheduled push is missed (the object reaches a downstream sensor before
+ *   the push fires) the object is discarded immediately.
  * ========================================================================= */
 
 static const char *TAG = "SORTING_ESP32";
 
-/* Infrared /光电 Sensors before each cylinder (Active-LOW) */
+/* Infrared sensors before each cylinder (Active-LOW) */
 #define SENSOR_1_GPIO               GPIO_NUM_1
 #define SENSOR_2_GPIO               GPIO_NUM_21
 #define SENSOR_3_GPIO               GPIO_NUM_39
 #define SENSOR_DEBOUNCE_MS          50
 
 /* Pneumatic Cylinder Solenoid Outputs */
-#define POSITION_1_GPIO             GPIO_NUM_40   /* Xilanh 1: Cuboid   (class_id 0) */
-#define POSITION_2_GPIO             GPIO_NUM_41   /* Xilanh 2: Cylinder (class_id 2) */
-#define POSITION_3_GPIO             GPIO_NUM_42   /* Xilanh 3: Cube     (class_id 1) */
+#define POSITION_1_GPIO             GPIO_NUM_40   /* Cylinder 1: Cuboid   (class_id 0) */
+#define POSITION_2_GPIO             GPIO_NUM_41   /* Cylinder 2: Cylinder (class_id 2) */
+#define POSITION_3_GPIO             GPIO_NUM_42   /* Cylinder 3: Cube     (class_id 1) */
 
 /* Physical Start / Stop Buttons (Active-LOW) */
 #define SYSTEM_START_BUTTON_GPIO    GPIO_NUM_6
@@ -52,24 +61,24 @@ static const char *TAG = "SORTING_ESP32";
 
 /* Actuator timing (calibrated for conveyor geometry) */
 static const TickType_t time_position_high = pdMS_TO_TICKS(1000);
-static const TickType_t position_delay_1   = pdMS_TO_TICKS(2000); /* Sensor 1 -> Xilanh 1 */
-static const TickType_t position_delay     = pdMS_TO_TICKS(1800); /* Sensor 2 -> Xilanh 2 */
-static const TickType_t position_delay_3   = pdMS_TO_TICKS(1000); /* Sensor 3 -> Xilanh 3 (Cube, tuned shorter) */
+static const TickType_t position_delay_1   = pdMS_TO_TICKS(2000); /* Sensor 1 -> Cylinder 1 */
+static const TickType_t position_delay     = pdMS_TO_TICKS(1800); /* Sensor 2 -> Cylinder 2 */
+static const TickType_t position_delay_3   = pdMS_TO_TICKS(1000); /* Sensor 3 -> Cylinder 3 (Cube, tuned shorter) */
 
 /* Conveyor Motor PWM Configuration (20 kHz on GPIO 47)
  * 3 Speed Presets:
- *   - Slow   : 50% PWM
- *   - Medium : 65% PWM (default)
- *   - Fast   : 80% PWM
+ *   - Slow   : 30% PWM
+ *   - Medium : 60% PWM (default)
+ *   - Fast   : 90% PWM
  */
 #define MOTOR_PWM_GPIO                  GPIO_NUM_47
 #define MOTOR_PWM_FREQUENCY_HZ          20000
 #define MOTOR_PWM_TIMER_RESOLUTION_HZ   40000000
 #define MOTOR_PWM_TIMER_PERIOD_TICKS    (MOTOR_PWM_TIMER_RESOLUTION_HZ / MOTOR_PWM_FREQUENCY_HZ)
 #define MOTOR_PWM_DUTY_MAX              (MOTOR_PWM_TIMER_PERIOD_TICKS / 2)
-#define SPEED_SLOW_PERCENT              50
-#define SPEED_MEDIUM_PERCENT            65
-#define SPEED_FAST_PERCENT              80
+#define SPEED_SLOW_PERCENT              30
+#define SPEED_MEDIUM_PERCENT            60
+#define SPEED_FAST_PERCENT              90
 #define SPEED_LIMIT_PERCENT             100
 #define DEFAULT_RUN_SPEED_PERCENT       SPEED_MEDIUM_PERCENT
 #define SPEED_STEP_PERCENT              1
@@ -91,9 +100,8 @@ static const TickType_t position_delay_3   = pdMS_TO_TICKS(1000); /* Sensor 3 ->
 #define USB_QUEUE_LENGTH                24
 #define USB_TX_QUEUE_LENGTH             24
 #define USB_TX_LINE_MAX                 (USB_LINE_BUFFER_SIZE + 16)
-#define POSITION_QUEUE_LENGTH           16
 #define SENSOR_EVENT_QUEUE_LENGTH       8
-#define PENDING_ACTIVATION_QUEUE_LENGTH (POSITION_QUEUE_LENGTH + SENSOR_EVENT_QUEUE_LENGTH)
+#define MAX_TRACKED_OBJECTS             16
 #define CLASS_ID_MAX_LENGTH             16
 
 /* Event flags & bits */
@@ -107,17 +115,18 @@ static const TickType_t position_delay_3   = pdMS_TO_TICKS(1000); /* Sensor 3 ->
  * 2. DATA STRUCTURES & STATE
  * ========================================================================= */
 
-typedef struct {
-    char class_id[CLASS_ID_MAX_LENGTH];
-    uint8_t target_position; /* 1: Cuboid, 2: Cylinder, 3: Cube */
-} position_queue_item_t;
-
-typedef struct {
+typedef struct object_node {
     bool active;
-    uint32_t sensor_index;
-    size_t position_queue_index;
-    TickType_t scheduled_at;
-} pending_position_activation_t;
+    int32_t id;                          /* Sequential object id assigned by Pi (0 if unknown) */
+    char class_id[CLASS_ID_MAX_LENGTH];  /* "0" Cuboid, "1" Cube, "2" Cylinder */
+    uint8_t target_position;             /* 1: Cuboid, 2: Cylinder, 3: Cube */
+    int8_t count;                        /* Remaining sensors before push; starts at target_position */
+    int8_t push_sensor;                  /* Sensor index (0..2) where push was scheduled, -1 = none */
+    bool push_fired;                     /* Push already fired; waiting for downstream sensor / completion */
+    TickType_t push_scheduled_at;        /* Tick when the push was scheduled */
+    struct object_node *prev;
+    struct object_node *next;
+} object_node_t;
 
 typedef struct {
     uint8_t data[USB_RX_BUFFER_SIZE];
@@ -167,10 +176,12 @@ static mcpwm_timer_handle_t motor_pwm_timer = NULL;
 static mcpwm_cmpr_handle_t motor_pwm_comparator = NULL;
 static mcpwm_gen_handle_t motor_pwm_generator = NULL;
 
-/* Object sorting queue & sensor ISR debounce state */
-static position_queue_item_t position_queue_items[POSITION_QUEUE_LENGTH];
-static size_t position_queue_count = 0;
-static pending_position_activation_t pending_activations[PENDING_ACTIVATION_QUEUE_LENGTH];
+/* Tracked object list (FIFO, oldest first) & per-sensor cursors */
+static object_node_t object_pool[MAX_TRACKED_OBJECTS];
+static object_node_t *object_head = NULL;
+static object_node_t *object_tail = NULL;
+static size_t object_count = 0;
+static object_node_t *sensor_cursor[3] = {NULL, NULL, NULL};
 static volatile bool sensor_seen_event[3] = {false};
 static volatile TickType_t sensor_last_event_ticks[3] = {0};
 
@@ -178,7 +189,9 @@ static volatile TickType_t sensor_last_event_ticks[3] = {0};
 /* Forward declarations */
 static void usb_send_raw_line(const char *line);
 static void usb_send_ack_line(const char *line);
-static void usb_send_cylinder_feedback(uint32_t cylinder_number, const char *class_id);
+static void usb_send_cylinder_feedback(uint32_t cylinder_number, const char *class_id, int32_t object_id);
+static void usb_send_cylinder_miss(const char *class_id, int32_t object_id, uint32_t missed_cylinder);
+static void usb_send_object_progress(int32_t object_id, const char *class_id, int8_t count, uint32_t sensor_number);
 static void usb_send_speed_telemetry(void);
 static void system_start_runtime(void);
 static void system_stop_runtime(void);
@@ -191,13 +204,13 @@ static void system_stop_runtime(void);
 static int fixed_position_for_class_id(const char *class_id)
 {
     if (strcmp(class_id, "0") == 0) {
-        return 1; /* Cuboid   -> Xilanh 1 */
+        return 1; /* Cuboid   -> Cylinder 1 */
     }
     if (strcmp(class_id, "1") == 0) {
-        return 3; /* Cube     -> Xilanh 3 */
+        return 3; /* Cube     -> Cylinder 3 */
     }
     if (strcmp(class_id, "2") == 0) {
-        return 2; /* Cylinder -> Xilanh 2 */
+        return 2; /* Cylinder -> Cylinder 2 */
     }
     return 0;
 }
@@ -332,7 +345,7 @@ static void apply_position(int position)
     ESP_ERROR_CHECK(gpio_set_level(position_gpios[position - 1], 1));
     ESP_LOGI(
         TAG,
-        "[Core %d] Xilanh %d activated (GPIO%d)",
+        "[Core %d] Cylinder %d activated (GPIO%d)",
         xPortGetCoreID(),
         position,
         (int)position_gpios[position - 1]);
@@ -428,33 +441,137 @@ static void conveyor_telemetry_task(void *arg)
  * 5. SENSORS & CYLINDER CONTROL TASK (CORE 1)
  * ========================================================================= */
 
-static void remove_position_queue_item(
-    size_t removed_queue_index,
-    uint32_t *sensor_counters[3])
+static TickType_t sensor_travel_delay(uint32_t sensor_index)
 {
-    for (size_t i = removed_queue_index; i + 1 < position_queue_count; i++) {
-        position_queue_items[i] = position_queue_items[i + 1];
+    if (sensor_index == 0) {
+        return position_delay_1;
     }
-    position_queue_count--;
-
-    for (uint32_t sensor = 0; sensor < 3; sensor++) {
-        if (*sensor_counters[sensor] > removed_queue_index) {
-            (*sensor_counters[sensor])--;
-        }
+    if (sensor_index == 2) {
+        return position_delay_3;
     }
+    return position_delay;
+}
 
-    for (size_t idx = 0; idx < PENDING_ACTIVATION_QUEUE_LENGTH; idx++) {
-        pending_position_activation_t *act = &pending_activations[idx];
-        if (!act->active) {
-            continue;
-        }
-        if (act->position_queue_index == removed_queue_index) {
-            act->active = false;
-        } else if (act->position_queue_index > removed_queue_index) {
-            act->position_queue_index--;
-        }
+/* All list helpers below must be called with actuator_queues_mutex held. */
+static void object_list_reset(void)
+{
+    memset(object_pool, 0, sizeof(object_pool));
+    for (size_t i = 0; i < MAX_TRACKED_OBJECTS; i++) {
+        object_pool[i].push_sensor = -1;
+    }
+    object_head = NULL;
+    object_tail = NULL;
+    object_count = 0;
+    for (size_t s = 0; s < 3; s++) {
+        sensor_cursor[s] = NULL;
     }
 }
+
+static void object_list_remove(object_node_t *node);
+
+static object_node_t *object_list_append(int32_t id, const char *class_id, uint8_t target_position)
+{
+    object_node_t *node = NULL;
+    for (size_t i = 0; i < MAX_TRACKED_OBJECTS; i++) {
+        if (!object_pool[i].active) {
+            node = &object_pool[i];
+            break;
+        }
+    }
+    if (node == NULL) {
+        /* Pool exhausted: reclaim the oldest node whose push already fired and that
+         * is still only kept to consume a downstream sensor event (e.g. many objects
+         * pushed at Cylinder 1 with no object ever reaching Sensor 2). */
+        for (object_node_t *stale = object_head; stale != NULL; stale = stale->next) {
+            if (stale->push_fired) {
+                ESP_LOGW(TAG, "Object pool full: reclaiming pushed id=%" PRId32, stale->id);
+                object_list_remove(stale);
+                break;
+            }
+        }
+        for (size_t i = 0; i < MAX_TRACKED_OBJECTS; i++) {
+            if (!object_pool[i].active) {
+                node = &object_pool[i];
+                break;
+            }
+        }
+    }
+    if (node == NULL) {
+        return NULL;
+    }
+
+    memset(node, 0, sizeof(*node));
+    node->active = true;
+    node->id = id;
+    strncpy(node->class_id, class_id, sizeof(node->class_id) - 1);
+    node->target_position = target_position;
+    node->count = (int8_t)target_position;
+    node->push_sensor = -1;
+    node->push_fired = false;
+    node->push_scheduled_at = 0;
+    node->prev = object_tail;
+    node->next = NULL;
+
+    if (object_tail != NULL) {
+        object_tail->next = node;
+    } else {
+        object_head = node;
+    }
+    object_tail = node;
+    object_count++;
+
+    /* A NULL cursor means this sensor has already seen every queued object. */
+    for (size_t s = 0; s < 3; s++) {
+        if (sensor_cursor[s] == NULL) {
+            sensor_cursor[s] = node;
+        }
+    }
+    return node;
+}
+
+static void object_list_remove(object_node_t *node)
+{
+    if (node == NULL || !node->active) {
+        return;
+    }
+
+    for (size_t s = 0; s < 3; s++) {
+        if (sensor_cursor[s] == node) {
+            sensor_cursor[s] = node->next;
+        }
+    }
+    if (node->prev != NULL) {
+        node->prev->next = node->next;
+    } else {
+        object_head = node->next;
+    }
+    if (node->next != NULL) {
+        node->next->prev = node->prev;
+    } else {
+        object_tail = node->prev;
+    }
+
+    node->active = false;
+    node->prev = NULL;
+    node->next = NULL;
+    object_count--;
+}
+
+/* Result of processing one sensor beam-break event, reported after mutex release. */
+typedef enum {
+    SENSOR_RESULT_NONE = 0,
+    SENSOR_RESULT_PROGRESS,
+    SENSOR_RESULT_MISS,
+} sensor_result_kind_t;
+
+typedef struct {
+    sensor_result_kind_t kind;
+    int32_t id;
+    char class_id[CLASS_ID_MAX_LENGTH];
+    int8_t count;
+    uint32_t sensor_number;
+    bool push_scheduled;
+} sensor_event_result_t;
 
 static void sensor_gpio_isr_handler(void *arg)
 {
@@ -513,10 +630,6 @@ static void actuator_control_task(void *arg)
 {
     (void)arg;
     uint32_t sensor_index;
-    uint32_t cb11 = 0;
-    uint32_t cb12 = 0;
-    uint32_t cb13 = 0;
-    uint32_t *sensor_counters[3] = {&cb11, &cb12, &cb13};
     TickType_t position_high_start_ticks[3] = {0};
     bool position_output_active[3] = {false};
 
@@ -526,14 +639,14 @@ static void actuator_control_task(void *arg)
         TickType_t wait_ticks = portMAX_DELAY;
         const TickType_t now = xTaskGetTickCount();
 
-        /* 1. Turn off cylinder solenoid after push duration (1000 ms) */
+        /* 1. Turn off cylinder solenoids after push duration (1000 ms) */
         for (size_t i = 0; i < 3; i++) {
             if (position_output_active[i]) {
                 const TickType_t elapsed = now - position_high_start_ticks[i];
                 if (elapsed >= time_position_high) {
                     ESP_ERROR_CHECK(gpio_set_level(position_gpios[i], 0));
                     position_output_active[i] = false;
-                    ESP_LOGI(TAG, "Xilanh %zu retracted (GPIO%d LOW)",
+                    ESP_LOGI(TAG, "Cylinder %zu retracted (GPIO%d LOW)",
                         i + 1, (int)position_gpios[i]);
                 } else {
                     const TickType_t rem = time_position_high - elapsed;
@@ -544,58 +657,55 @@ static void actuator_control_task(void *arg)
             }
         }
 
-        /* 2. Fire scheduled cylinder activations when travel delay elapses */
-        for (size_t act_idx = 0; act_idx < PENDING_ACTIVATION_QUEUE_LENGTH; act_idx++) {
-            pending_position_activation_t *activation = &pending_activations[act_idx];
-            if (!activation->active) {
+        /* 2. Fire scheduled cylinder pushes when the travel delay elapses */
+        xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
+        for (object_node_t *node = object_head; node != NULL; ) {
+            object_node_t *next = node->next;
+            if (node->push_sensor < 0 || node->push_fired) {
+                node = next;
                 continue;
             }
 
-            const TickType_t elapsed = now - activation->scheduled_at;
-            const TickType_t active_delay =
-                (activation->sensor_index == 0) ? position_delay_1 :
-                (activation->sensor_index == 2) ? position_delay_3 : position_delay;
-
-            if (elapsed < active_delay) {
-                const TickType_t rem = active_delay - elapsed;
+            const uint32_t push_sensor = (uint32_t)node->push_sensor;
+            const TickType_t travel = sensor_travel_delay(push_sensor);
+            const TickType_t elapsed = now - node->push_scheduled_at;
+            if (elapsed < travel) {
+                const TickType_t rem = travel - elapsed;
                 if (rem < wait_ticks) {
                     wait_ticks = rem;
                 }
+                node = next;
                 continue;
             }
 
-            const pending_position_activation_t due = *activation;
-            activation->active = false;
             if (!system_running) {
+                node = next;
                 continue;
             }
 
-            bool position_activated = false;
+            const uint32_t cylinder_number = push_sensor + 1;
+            const int32_t pushed_id = node->id;
             char pushed_class_id[CLASS_ID_MAX_LENGTH] = {0};
-            const uint32_t act_sensor = due.sensor_index;
+            strncpy(pushed_class_id, node->class_id, sizeof(pushed_class_id) - 1);
 
-            xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
-            if (system_running &&
-                act_sensor < 3 &&
-                due.position_queue_index < position_queue_count &&
-                position_queue_items[due.position_queue_index].target_position == act_sensor + 1) {
-                strncpy(
-                    pushed_class_id,
-                    position_queue_items[due.position_queue_index].class_id,
-                    sizeof(pushed_class_id) - 1);
-                apply_position((int)act_sensor + 1);
-                position_high_start_ticks[act_sensor] = now;
-                position_output_active[act_sensor] = true;
-                wait_ticks = 0;
-                remove_position_queue_item(due.position_queue_index, sensor_counters);
-                position_activated = true;
-            }
-            xSemaphoreGive(actuator_queues_mutex);
+            apply_position((int)cylinder_number);
+            position_high_start_ticks[push_sensor] = now;
+            position_output_active[push_sensor] = true;
+            wait_ticks = 0;
 
-            if (position_activated) {
-                usb_send_cylinder_feedback(act_sensor + 1, pushed_class_id);
+            ESP_LOGI(TAG, "Cylinder %" PRIu32 " pushed object id=%" PRId32 " (%s)",
+                cylinder_number, pushed_id, pushed_class_id);
+            usb_send_cylinder_feedback(cylinder_number, pushed_class_id, pushed_id);
+
+            if (push_sensor == 2) {
+                /* Last sensor: no downstream sensor to resolve this object. */
+                object_list_remove(node);
+            } else {
+                node->push_fired = true;
             }
+            node = next;
         }
+        xSemaphoreGive(actuator_queues_mutex);
 
         /* 3. Wait for next sensor trigger or stop event */
         if (xQueueReceive(sensor_event_queue, &sensor_index, wait_ticks) != pdPASS) {
@@ -608,15 +718,10 @@ static void actuator_control_task(void *arg)
                 position_output_active[i] = false;
             }
             xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
-            position_queue_count = 0;
-            memset(position_queue_items, 0, sizeof(position_queue_items));
-            cb11 = 0;
-            cb12 = 0;
-            cb13 = 0;
+            object_list_reset();
             xSemaphoreGive(actuator_queues_mutex);
-            memset(pending_activations, 0, sizeof(pending_activations));
             xEventGroupSetBits(system_event_group, SYSTEM_STOPPED_BIT);
-            ESP_LOGI(TAG, "Safe stop: queues cleared and all cylinders off");
+            ESP_LOGI(TAG, "Safe stop: object list cleared and all cylinders off");
             continue;
         }
 
@@ -627,57 +732,82 @@ static void actuator_control_task(void *arg)
             continue;
         }
 
-        /* Ensure sensor order matches conveyor order (Sensor 1 -> Sensor 2 -> Sensor 3) */
-        uint32_t *sensor_counter = sensor_counters[sensor_index];
-        bool order_valid = true;
-        for (uint32_t prev = 0; prev < sensor_index; prev++) {
-            if (*sensor_counter >= *sensor_counters[prev]) {
-                order_valid = false;
-                break;
-            }
-        }
-        if (!order_valid) {
-            continue;
-        }
-
         /* Confirm stable beam break after debounce */
         vTaskDelay(pdMS_TO_TICKS(SENSOR_DEBOUNCE_MS));
         if (!system_running || gpio_get_level(sensor_gpios[sensor_index]) != 0) {
             continue;
         }
 
-        const uint8_t expected_position = (uint8_t)(sensor_index + 1);
-        bool matched = false;
+        const uint32_t s = sensor_index;
+        const TickType_t event_ticks = xTaskGetTickCount();
+        sensor_event_result_t result = {0};
 
         xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
-        if (system_running && *sensor_counter < position_queue_count) {
-            if (position_queue_items[*sensor_counter].target_position == expected_position) {
-                size_t slot = 0;
-                while (slot < PENDING_ACTIVATION_QUEUE_LENGTH && pending_activations[slot].active) {
-                    slot++;
+        if (system_running) {
+            object_node_t *node = sensor_cursor[s];
+            while (node != NULL) {
+                object_node_t *next = node->next;
+
+                if (node->push_sensor >= 0 && (uint32_t)node->push_sensor < s) {
+                    const TickType_t travel = sensor_travel_delay((uint32_t)node->push_sensor);
+                    if ((event_ticks - node->push_scheduled_at) >= travel) {
+                        /* Scheduled push already fired: object is considered sorted.
+                         * Resolve this sensor event with the next queued object. */
+                        object_list_remove(node);
+                        node = next;
+                        continue;
+                    }
+
+                    /* Object reached a downstream sensor before its push fired:
+                     * the push was missed -> discard immediately and cancel the push. */
+                    result.kind = SENSOR_RESULT_MISS;
+                    result.id = node->id;
+                    result.sensor_number = (uint32_t)node->push_sensor + 1;
+                    strncpy(result.class_id, node->class_id, sizeof(result.class_id) - 1);
+                    object_list_remove(node);
+                    break;
                 }
-                if (slot < PENDING_ACTIVATION_QUEUE_LENGTH) {
-                    pending_activations[slot] = (pending_position_activation_t){
-                        .active = true,
-                        .sensor_index = sensor_index,
-                        .position_queue_index = *sensor_counter,
-                        .scheduled_at = xTaskGetTickCount(),
-                    };
-                    (*sensor_counter)++;
-                    matched = true;
-                } else {
-                    ESP_LOGW(TAG, "Pending activation queue full; Xilanh %u dropped", expected_position);
+
+                node->count--;
+                if (node->count < 0) {
+                    /* Count went negative: push missed, discard immediately. */
+                    result.kind = SENSOR_RESULT_MISS;
+                    result.id = node->id;
+                    result.sensor_number = s + 1;
+                    strncpy(result.class_id, node->class_id, sizeof(result.class_id) - 1);
+                    object_list_remove(node);
+                    break;
                 }
-            } else {
-                /* Object is meant for a downstream cylinder; advance this sensor's pointer */
-                (*sensor_counter)++;
+
+                result.kind = SENSOR_RESULT_PROGRESS;
+                result.id = node->id;
+                result.count = node->count;
+                result.sensor_number = s + 1;
+                strncpy(result.class_id, node->class_id, sizeof(result.class_id) - 1);
+
+                if (node->count == 0) {
+                    /* Reached the cylinder that must push this object. */
+                    node->push_sensor = (int8_t)s;
+                    node->push_scheduled_at = event_ticks;
+                    result.push_scheduled = true;
+                }
+
+                /* This sensor has now seen this object; advance its cursor. */
+                sensor_cursor[s] = node->next;
+                break;
             }
         }
         xSemaphoreGive(actuator_queues_mutex);
 
-        if (matched) {
-            ESP_LOGI(TAG, "Sensor %" PRIu32 " matched -> scheduled Xilanh %u",
-                sensor_index + 1, expected_position);
+        if (result.kind == SENSOR_RESULT_PROGRESS) {
+            ESP_LOGI(TAG, "Sensor %" PRIu32 ": object id=%" PRId32 " (%s) count=%d%s",
+                s + 1, result.id, result.class_id, (int)result.count,
+                result.push_scheduled ? " -> push scheduled" : "");
+            usb_send_object_progress(result.id, result.class_id, result.count, s + 1);
+        } else if (result.kind == SENSOR_RESULT_MISS) {
+            ESP_LOGW(TAG, "Sensor %" PRIu32 ": object id=%" PRId32 " (%s) missed Cylinder %" PRIu32 " -> discarded",
+                s + 1, result.id, result.class_id, result.sensor_number);
+            usb_send_cylinder_miss(result.class_id, result.id, result.sensor_number);
         }
     }
 }
@@ -696,8 +826,7 @@ static void system_start_runtime(void)
     }
 
     xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
-    position_queue_count = 0;
-    memset(position_queue_items, 0, sizeof(position_queue_items));
+    object_list_reset();
     xSemaphoreGive(actuator_queues_mutex);
 
     if (sensor_event_queue != NULL) {
@@ -841,15 +970,30 @@ static void system_buttons_init(void)
  * 7. USB OTG CDC COMMUNICATION WITH RASPBERRY PI 5
  *
  * Supported JSON commands from Pi -> ESP32:
- *   1) {"event":"new_object","class_id":"0"}  (0=Cuboid->XL1, 1=Cube->XL3, 2=Cylinder->XL2)
- *   2) {"event":"set_speed","speed":75}       (Set conveyor PWM speed 0..100%)
- *   3) {"event":"set_state","running":true}   (Optional remote Start/Stop via USB)
+ *   1) {"event":"new_object","class_id":"0","id":5}  (0=Cuboid->Cyl1, 1=Cube->Cyl3, 2=Cylinder->Cyl2)
+ *   2) {"event":"set_speed","speed":75}              (Set conveyor PWM speed 0..100%)
+ *   3) {"event":"set_state","running":true}          (Optional remote Start/Stop via USB)
+ *   4) {"event":"get_status"}                        (Immediate telemetry sync)
  *
  * Feedback sent from ESP32 -> Pi:
  *   - ACK:<received_json>
- *   - xilanh1:y, xilanh2:n, xilanh3:n, class_id:0
- *   - {"event":"telemetry","speed":100.0,"target_speed":100,"mode":"automatic","running":true}
+ *   - xilanh1:y, xilanh2:n, xilanh3:n, class_id:0, id:5
+ *   - xilanh1:n, xilanh2:n, xilanh3:n, class_id:0, id:5, miss:y, miss_cylinder:1
+ *   - {"event":"object_progress","id":5,"class_id":"0","count":1,"sensor":1}
+ *   - {"event":"telemetry","speed":60.0,"target_speed":60,"mode":"automatic","running":true}
  * ========================================================================= */
+
+static int32_t parse_object_id(const cJSON *root)
+{
+    const cJSON *id_item = cJSON_GetObjectItemCaseSensitive(root, "id");
+    if (cJSON_IsNumber(id_item)) {
+        return (int32_t)id_item->valueint;
+    }
+    if (cJSON_IsString(id_item) && id_item->valuestring != NULL) {
+        return (int32_t)strtol(id_item->valuestring, NULL, 10);
+    }
+    return 0;
+}
 
 static void process_usb_command(const char *payload)
 {
@@ -865,7 +1009,7 @@ static void process_usb_command(const char *payload)
         return;
     }
 
-    /* Command 1: Queue detected 3D object to its fixed cylinder */
+    /* Command 1: Queue detected 3D object for countdown-based pushing */
     if (strcmp(event_item->valuestring, "new_object") == 0) {
         char class_str[CLASS_ID_MAX_LENGTH] = {0};
         const cJSON *class_item = cJSON_GetObjectItemCaseSensitive(root, "class_id");
@@ -874,6 +1018,7 @@ static void process_usb_command(const char *payload)
         } else if (cJSON_IsNumber(class_item)) {
             snprintf(class_str, sizeof(class_str), "%d", class_item->valueint);
         }
+        const int32_t object_id = parse_object_id(root);
 
         const int target_pos = fixed_position_for_class_id(class_str);
         if (target_pos == 0) {
@@ -883,24 +1028,26 @@ static void process_usb_command(const char *payload)
         }
 
         if (!system_running) {
-            ESP_LOGW(TAG, "Ignored object %s (%s) because conveyor is stopped",
-                class_str, shape_name_for_class_id(class_str));
+            ESP_LOGW(TAG, "Ignored object id=%" PRId32 " %s (%s) because conveyor is stopped",
+                object_id, class_str, shape_name_for_class_id(class_str));
             cJSON_Delete(root);
             return;
         }
 
         xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
-        if (system_running && position_queue_count < POSITION_QUEUE_LENGTH) {
-            position_queue_item_t *item = &position_queue_items[position_queue_count++];
-            strcpy(item->class_id, class_str);
-            item->target_position = (uint8_t)target_pos;
-            ESP_LOGI(TAG, "Queued %s (class_id=%s) -> Xilanh %d [queue=%zu]",
-                shape_name_for_class_id(class_str),
-                class_str,
-                target_pos,
-                position_queue_count);
-        } else if (position_queue_count >= POSITION_QUEUE_LENGTH) {
-            ESP_LOGW(TAG, "Position queue full; dropped class_id=%s", class_str);
+        if (system_running) {
+            object_node_t *node = object_list_append(object_id, class_str, (uint8_t)target_pos);
+            if (node != NULL) {
+                ESP_LOGI(TAG, "Queued id=%" PRId32 " %s (class_id=%s) count=%d [tracked=%zu]",
+                    object_id,
+                    shape_name_for_class_id(class_str),
+                    class_str,
+                    (int)node->count,
+                    object_count);
+            } else {
+                ESP_LOGW(TAG, "Tracked object list full; dropped id=%" PRId32 " class_id=%s",
+                    object_id, class_str);
+            }
         }
         xSemaphoreGive(actuator_queues_mutex);
 
@@ -908,7 +1055,7 @@ static void process_usb_command(const char *payload)
         return;
     }
 
-    /* Command 2: Adjust conveyor speed (Slow=50%, Medium=65%, Fast=80%) via USB */
+    /* Command 2: Adjust conveyor speed (Slow=30%, Medium=60%, Fast=90%) via USB */
     if (strcmp(event_item->valuestring, "set_speed") == 0) {
         const cJSON *level_item = cJSON_GetObjectItemCaseSensitive(root, "level");
         const cJSON *speed_item = cJSON_GetObjectItemCaseSensitive(root, "speed");
@@ -1122,19 +1269,54 @@ static void usb_send_ack_line(const char *line)
     }
 }
 
-static void usb_send_cylinder_feedback(uint32_t cylinder_number, const char *class_id)
+static void usb_send_cylinder_feedback(uint32_t cylinder_number, const char *class_id, int32_t object_id)
 {
     char line[USB_LINE_BUFFER_SIZE];
     int written = snprintf(
         line,
         sizeof(line),
-        "xilanh1:%c, xilanh2:%c, xilanh3:%c, class_id:%s",
+        "xilanh1:%c, xilanh2:%c, xilanh3:%c, class_id:%s, id:%" PRId32,
         cylinder_number == 1 ? 'y' : 'n',
         cylinder_number == 2 ? 'y' : 'n',
         cylinder_number == 3 ? 'y' : 'n',
-        (class_id != NULL && class_id[0] != '\0') ? class_id : "unknown");
+        (class_id != NULL && class_id[0] != '\0') ? class_id : "unknown",
+        object_id);
     if (written > 0 && (size_t)written < sizeof(line)) {
         ESP_LOGI(TAG, "USB feedback: %s", line);
+        usb_send_raw_line(line);
+    }
+}
+
+static void usb_send_cylinder_miss(const char *class_id, int32_t object_id, uint32_t missed_cylinder)
+{
+    char line[USB_LINE_BUFFER_SIZE];
+    int written = snprintf(
+        line,
+        sizeof(line),
+        "xilanh1:n, xilanh2:n, xilanh3:n, class_id:%s, id:%" PRId32
+        ", miss:y, miss_cylinder:%" PRIu32,
+        (class_id != NULL && class_id[0] != '\0') ? class_id : "unknown",
+        object_id,
+        missed_cylinder);
+    if (written > 0 && (size_t)written < sizeof(line)) {
+        ESP_LOGI(TAG, "USB feedback: %s", line);
+        usb_send_raw_line(line);
+    }
+}
+
+static void usb_send_object_progress(int32_t object_id, const char *class_id, int8_t count, uint32_t sensor_number)
+{
+    char line[USB_LINE_BUFFER_SIZE];
+    int written = snprintf(
+        line,
+        sizeof(line),
+        "{\"event\":\"object_progress\",\"id\":%" PRId32 ",\"class_id\":\"%s\","
+        "\"count\":%d,\"sensor\":%" PRIu32 "}",
+        object_id,
+        (class_id != NULL && class_id[0] != '\0') ? class_id : "unknown",
+        (int)count,
+        sensor_number);
+    if (written > 0 && (size_t)written < sizeof(line)) {
         usb_send_raw_line(line);
     }
 }
@@ -1264,6 +1446,10 @@ static void control_tasks_start(void)
         abort();
     }
 
+    xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
+    object_list_reset();
+    xSemaphoreGive(actuator_queues_mutex);
+
     if (xTaskCreatePinnedToCore(
             motor_pwm_ramp_task,
             "motor_pwm_ramp",
@@ -1304,7 +1490,7 @@ static void control_tasks_start(void)
 void app_main(void)
 {
     ESP_LOGI(TAG, "Starting 3D Shapes Sorting Controller (USB OTG Mode)");
-    ESP_LOGI(TAG, "Fixed mapping: Xilanh 1=Cuboid, Xilanh 2=Cylinder, Xilanh 3=Cube");
+    ESP_LOGI(TAG, "Fixed mapping: Cylinder 1=Cuboid, Cylinder 2=Cylinder, Cylinder 3=Cube");
 
     usb_otg_init();
     actuators_init();

@@ -1,203 +1,215 @@
-# Hệ Thống Phân Loại Vật Thể 3D Tự Động — `3dshapes-detection.online`
+# Automatic 3D Shape Sorting System — `3dshapes-detection.online`
 
-Hệ thống sử dụng **Camera trên Raspberry Pi 5** kết hợp mô hình **YOLO11n-seg (NCNN)** để nhận diện thời gian thực 3 loại khối 3D (**Cuboid**, **Cube**, **Cylinder**), truyền lệnh qua cáp **USB OTG** xuống **ESP32-S3** điều khiển băng tải PWM và 3 xilanh khí nén đưa vật vào đúng khay hàng, đồng thời vận hành **Web Server tất-cả-trong-một ngay trên Raspberry Pi 5** qua tên miền chính thức **`https://3dshapes-detection.online`** (Cloudflare Tunnel + WebSocket 2 chiều độ trễ cực thấp + Phân quyền bảo mật).
+The system uses a **Camera on a Raspberry Pi 5** with a **YOLO11n-seg (NCNN)** model to detect three types of 3D shapes in real time (**Cuboid**, **Cube**, **Cylinder**), sends commands over **USB OTG** to an **ESP32-S3** that drives the PWM conveyor and 3 pneumatic cylinders to push each shape into its tray, and runs an **all-in-one web server directly on the Raspberry Pi 5** behind the domain **`https://3dshapes-detection.online`** (Cloudflare Tunnel + low-latency bidirectional WebSocket + login protection).
+
+Source code: https://github.com/dvtung0611/3dshapes-detection
 
 ---
 
-## 1. Quy ước hệ thống & Tính năng nổi bật
+## 1. System Conventions & Key Features
 
-### Phân công khay & cánh tay xilanh cố định
-| Mã lớp (`class_id`) | Tên khối 3D | Cảm biến phát hiện | Cánh tay đẩy hàng |
+### Fixed tray / cylinder mapping
+| Class (`class_id`) | 3D shape | Detection sensor | Push arm |
 | :---: | :--- | :---: | :--- |
-| `0` | **Hình hộp chữ nhật** *(`Cuboid`)* | Cảm biến 1 (`GPIO 1`) | **Khay số 1 — Xilanh 1** (`GPIO 40`) |
-| `1` | **Hình lập phương** *(`Cube`)* | Cảm biến 3 (`GPIO 39`) | **Khay số 3 — Xilanh 3** (`GPIO 42`) |
-| `2` | **Hình trụ tròn** *(`Cylinder`)* | Cảm biến 2 (`GPIO 21`) | **Khay số 2 — Xilanh 2** (`GPIO 41`) |
+| `0` | **Cuboid** | Sensor 1 (`GPIO 1`) | **Tray 1 — Cylinder 1** (`GPIO 40`) |
+| `1` | **Cube** | Sensor 3 (`GPIO 39`) | **Tray 3 — Cylinder 3** (`GPIO 42`) |
+| `2` | **Cylinder** | Sensor 2 (`GPIO 21`) | **Tray 2 — Cylinder 2** (`GPIO 41`) |
 
-### 3 chế độ nhịp độ băng tải
-| Chế độ trên Web | Mức kỹ thuật | Độ rộng xung PWM | Vận tốc hiển thị (`m/s`)* | Ghi chú |
+### Conveyor speed presets
+| Web mode | Technical level | PWM duty | Displayed speed (`m/s`)* | Notes |
 | :--- | :---: | :---: | :---: | :--- |
-| **🌿 Êm ái** | `Slow` | `50%` | `0.10 m/s` | Chạy chậm rãi, êm |
-| **⚡ Tiêu chuẩn** | `Medium` | `65%` | `0.13 m/s` | **Mặc định khi khởi động** |
-| **🚀 Tăng tốc** | `Fast` | `80%` | `0.16 m/s` | Năng suất cao |
+| **🌿 Slow** | `Slow` | `30%` | `0.06 m/s` | Gentle, quiet run |
+| **⚡ Medium** | `Medium` | `60%` | `0.12 m/s` | **Default at startup** |
+| **🚀 Fast** | `Fast` | `90%` | `0.18 m/s` | High throughput |
 
-> *(\*) Vận tốc `m/s` được tính từ hằng số `MAX_SPEED_AT_100_PWM_MS = 0.20` (tức `0.20 m/s` ở 100% PWM). Xem **Mục 6** bên dưới nếu muốn hiệu chỉnh theo số đo thực tế của băng tải.*
+> *(\*) Speed in `m/s` is derived from `MAX_SPEED_AT_100_PWM_MS = 0.20` (`0.20 m/s` at 100% PWM). See Section 6 to recalibrate it against the measured belt speed.*
 
-### Kiến trúc All-in-One trên Raspberry Pi 5 (`https://3dshapes-detection.online`)
-* **Một máy chủ duy nhất — Không cần VPS, không cần mở 2 cửa sổ SSH:**
-  * Toàn bộ giao diện Frontend và Backend (`web/server.py`) chạy trực tiếp trên **Raspberry Pi 5** và được nối thẳng ra tên miền **`https://3dshapes-detection.online`** qua dịch vụ chạy ngầm **Cloudflare Named Tunnel** (trạm trung chuyển sát Việt Nam, ping thực tế chỉ **`~35 – 50 ms`**, có sẵn HTTPS và chống DDoS).
-* **WebSocket 2 chiều (`/api/ws`) + Phản hồi tức thì (`0 ms Optimistic UI`):**
-  * Vì cả Web và API cùng nằm trên `https://3dshapes-detection.online` (**Same-Origin**), trình duyệt **không bao giờ tốn bước chờ `OPTIONS` CORS Preflight**, mọi thao tác gạt công tắc đi thẳng qua kết nối `wss://3dshapes-detection.online/api/ws` trong **1 gói tin duy nhất**.
-* **Góc nhìn Mắt thần AI độc lập 100% với Băng tải & Cắm nóng USB ESP32 (`Hot-plug`):**
-  * **Băng tải và Camera AI hoạt động hoàn toàn độc lập:** Khi bạn **dừng băng tải**, Camera AI vẫn tiếp tục nhận diện trực tiếp mọi khối 3D đưa vào dưới ống kính và hiển thị ngay lên Web (mà không kích hoạt nhầm xilanh); nếu vật vẫn nằm dưới Camera khi bạn bấm **Chạy băng tải**, lệnh đẩy sẽ tự động gửi xuống ESP32. Ngược lại, khi **tạm nghỉ AI**, băng tải vẫn chạy tự do bình thường.
-  * **Tự động chụp & quản lý kho ảnh Snapshot vật thể (`snapshots/` — Tối đa `10.000` ảnh):**
-    * Mỗi khi Camera AI xác nhận 1 vật thể 3D, hệ thống tự động chụp ngay 1 bức ảnh có khung nhận diện & nhãn độ tin cậy, lưu vào thư mục riêng `snapshots/` trên Raspberry Pi 5 và đẩy tức thì lên Web ứng với đúng loại vật thể (**Cuboid**, **Cube**, **Cylinder**), khung **Góc nhìn Camera AI** và **Dòng thời gian** (chạm vào ảnh để phóng to).
-    * Tự động duy trì tối đa **`10.000` bức ảnh** theo cơ chế hàng đợi **FIFO**: khi vượt quá `10.000` ảnh, hệ thống tự động xóa các bức ảnh cũ nhất trước.
-    * Khi người vận hành bấm **Làm mới mẻ**, toàn bộ thư mục `snapshots/` trên Pi cũng được xóa sạch hoàn toàn về `0` cùng với bộ đếm sản lượng.
-  * **Tự động cắm nóng & kết nối lại ESP32-S3 (`USB Hot-plug`):** Ưu tiên nhận diện đúng cổng Native USB OTG (`VID 0x303A`); nếu bật Pi trước rồi mới cắm cáp USB ESP32-S3 sau (hoặc cáp bị lỏng rồi cắm lại), Pi tự động chuyển từ giả lập sang điều khiển phần cứng thật tức thì mà không cần khởi động lại chương trình.
-  * Giao diện kính mờ hiện đại lấy cảm hứng từ **Ứng dụng Thời tiết & Nhà thông minh**, hỗ trợ chuyển đổi **☀️ Bầu trời sáng** / **🌙 Đêm cực quang**.
+### Multi-object detection with sequential IDs and countdown pushing
+* The camera pipeline processes **every detection in each frame** (not only the first one), so several shapes can be on the belt at the same time.
+* Each confirmed shape is assigned a **sequential ID by order of appearance** (1, 2, 3, ...). A shape is confirmed after it has been continuously tracked for **`CONFIRM_TIME = 1.0 s`** (reduces false positives from noise and motion).
+* Every object carries a **`count` equal to the number of its target cylinder** (Cuboid = 1, Cylinder = 2, Cube = 3). Each sensor the object passes **decrements `count` by 1**, whether or not that sensor belongs to its own cylinder. When `count` reaches `0`, the ESP32 pushes the object at that cylinder after the calibrated travel delay (`position_delay_1 = 2000 ms`, `position_delay = 1800 ms`, `position_delay_3 = 1000 ms`).
+  * Example: a Cylinder (ID 5, `count = 2`) passes Sensor 1 → `count = 1`, no push. It passes Sensor 2 → `count = 0`, Cylinder 2 pushes.
+* If a push misses and the object keeps moving so that its `count` would become negative, the object is **discarded immediately** and a `miss` event is reported to the web UI.
+* Objects are stored in a doubly linked list on the ESP32 (`MAX_TRACKED_OBJECTS = 16`); when the pool is exhausted, the oldest already-pushed node is reclaimed automatically.
+* The web dashboard shows the **active objects** list (ID, shape, remaining count, target cylinder, state) in real time.
 
-### Phân quyền đăng nhập & bảo mật
-| Quyền truy cập | Quyền hạn trên giao diện & API |
+### Camera pipeline performance
+* Camera target **29–30 FPS** (`CAMERA_FPS_MIN = 29`, `CAMERA_FPS_MAX = 30`), with all detections processed per frame.
+* Detection confirmation time **1.0 s** (`CONFIRM_TIME` in `pi_esp32_comm.py`), lost-track timeout `0.20 s`.
+
+### All-in-one architecture on the Raspberry Pi 5 (`https://3dshapes-detection.online`)
+* **A single server — no VPS, no second SSH window:**
+  * The entire frontend and backend (`web/server.py`) run directly on the **Raspberry Pi 5** and are exposed on **`https://3dshapes-detection.online`** through the background **Cloudflare Named Tunnel** service (edge close to Vietnam, typical ping **`~35 – 50 ms`**, HTTPS and DDoS protection included).
+* **Bidirectional WebSocket (`/api/ws`) + instant optimistic UI (`0 ms`):**
+  * Because the web page and API share the same origin (`https://3dshapes-detection.online`), the browser never pays for a CORS `OPTIONS` preflight; every toggle goes straight over `wss://3dshapes-detection.online/api/ws` in a single packet.
+* **AI camera view independent of the conveyor & USB hot-plug for the ESP32:**
+  * **Conveyor and AI camera are independent:** when you **stop the conveyor**, the AI camera keeps detecting shapes placed under the lens and shows them on the web (without firing any cylinder); if an object is still under the camera when you press **Run conveyor**, the push command is sent to the ESP32 automatically. Conversely, when **AI is paused**, the conveyor keeps running freely.
+  * **Automatic snapshots (`snapshots/` — up to `10,000` images):**
+    * Each time the AI camera confirms a 3D shape, it saves an annotated image (bounding box + confidence label) to `snapshots/` on the Raspberry Pi 5 and pushes it to the web under the matching shape (**Cuboid**, **Cube**, **Cylinder**), in the **AI Camera View** and the **Timeline** (tap the image to enlarge).
+    * The folder keeps at most **`10,000` images** using FIFO eviction: the oldest images are deleted first.
+    * Pressing **Reset** clears the whole `snapshots/` folder and resets the production counters to `0`.
+  * **Automatic USB hot-plug reconnect for the ESP32-S3:** prefers the native USB OTG port (`VID 0x303A`); if the Pi boots before the ESP32 is plugged in (or the cable is reconnected), the Pi switches from simulation to real hardware control instantly without restarting the program.
+  * Glassmorphism interface inspired by **Weather & Smart Home apps**, with **☀️ Bright sky** / **🌙 Aurora night** themes.
+
+### Login & security
+| Access level | Permissions on the UI and API |
 | :--- | :--- |
-| **Người ngoài (`Khách xem` — Chưa đăng nhập)** | **Chỉ được xem trực tiếp**: theo dõi góc nhìn Camera AI trực tiếp, sản lượng 3 khay, đồng hồ vận tốc (`m/s`), trạng thái cánh tay khí nén 1/2/3 và dòng thời gian. Mọi lệnh điều khiển bị chặn `401 Unauthorized` tại cả REST API lẫn WebSocket. |
-| **Người vận hành (Đã đăng nhập)** | **Toàn quyền điều khiển độc lập**:<br>• **Băng tải chuyền (`Chạy` / `Dừng`)**: khởi động hoặc dừng băng tải an toàn từ xa *(khi dừng băng tải, Camera AI vẫn tiếp tục nhận diện trực tiếp bình thường)*.<br>• **Mắt thần AI (`Bật AI` / `Tạm nghỉ`)**: tạm dừng nhận diện AI *mà băng tải vẫn chạy bình thường*, hoặc bật lại.<br>• **Chế độ vận tốc**: chuyển đổi tức thì 3 mức `Êm ái / Tiêu chuẩn / Tăng tốc`.<br>• **Làm mới mẻ**: đặt lại bộ đếm sản lượng về `0` và xóa sạch toàn bộ ảnh trong thư mục `snapshots/` trên Pi. |
+| **Guest (not logged in)** | **View only**: live AI camera view, tray counters, speed gauge (`m/s`), cylinder states 1/2/3, active objects and timeline. All control commands are rejected with `401 Unauthorized` on both REST API and WebSocket. |
+| **Operator (logged in)** | **Full independent control**:<br>• **Conveyor (`Run` / `Stop`)**: start or stop the belt remotely (the AI camera keeps detecting while the belt is stopped).<br>• **AI camera (`Enable AI` / `Pause`)**: pause AI detection while the belt keeps running, or resume it.<br>• **Speed presets**: switch instantly between `Slow / Medium / Fast` (30% / 60% / 90% PWM).<br>• **Reset**: zero the production counters and delete all snapshots on the Pi. |
 
-* **Bảo mật tài khoản (KHÔNG lưu trong Git — Token chữ ký HMAC bền vững):**
-  * Tài khoản điều khiển chỉ lưu cục bộ ngoài màn hình Desktop của Pi tại `~/Desktop/tai_khoan_web.txt`:
+* **Account security (NOT stored in Git — persistent HMAC-signed session token):**
+  * Credentials live only on the Pi desktop at `~/Desktop/tai_khoan_web.txt`:
     ```bash
     cat << 'EOF' > ~/Desktop/tai_khoan_web.txt
-    username=<ten_tai_khoan_cua_ban>
-    password=<mat_khau_rieng_cua_ban>
+    username=<your_username>
+    password=<your_password>
     EOF
     chmod 600 ~/Desktop/tai_khoan_web.txt
     ```
-  * Phiên đăng nhập dùng chữ ký **HMAC-SHA256** nên **giữ nguyên trạng thái đăng nhập suốt 12 giờ** ngay cả khi bạn F5 tải lại trang hoặc khởi động lại `realtime_detectionv2.py` trên Pi, và lập tức vô hiệu hóa nếu bạn đổi mật khẩu trong file hoặc nhấn **Đăng xuất**.
+  * Sessions use an **HMAC-SHA256** signature, so the login stays valid for **12 hours** across page reloads and program restarts on the Pi, and is invalidated immediately if you change the password file or press **Log out**.
 
 ---
 
-## 2. Cấu trúc thư mục
+## 2. Directory Structure
 
 ```text
 3dshapes_detection/
 ├── .github/workflows/
-│   └── deploy-pages.yml              # Build bản xem thử Demo tĩnh trên GitHub Pages (dự phòng)
+│   └── deploy-pages.yml              # Builds the static demo on GitHub Pages (fallback)
 ├── ESP32_Code/
-│   └── esp32_main.c                  # Firmware ESP-IDF cho ESP32-S3 (USB OTG, PWM, 3 cảm biến, 3 xilanh)
-├── Raspberry_Pi5_Code/               # Toàn bộ code đặt trên Raspberry Pi 5 (~/Desktop/3dshapes_detection)
-│   ├── best_ncnn_model/              # Model YOLO11n-seg đã xuất sang định dạng NCNN
-│   ├── snapshots/                    # Thư mục riêng tự động tạo lưu tối đa 10.000 ảnh snapshot vật thể
-│   ├── pi_esp32_comm.py              # Giao tiếp USB bất đồng bộ + Đẩy sự kiện AI & Snapshot tức thì
-│   ├── realtime_detectionv2.py       # Chương trình chính: Camera + YOLO + ESP32 + Web Server cổng 8080
-│   ├── setup_cloudflare_tunnel.sh    # Script cài tự động Cloudflare Tunnel chạy ngầm cho tên miền riêng
-│   ├── test_pi_esp32_usb.py          # Công cụ test nhanh lệnh USB & Web bằng bàn phím
-│   └── web/                          # Web Server thời gian thực (Thuần Python chuẩn)
+│   └── esp32_main.c                  # ESP-IDF firmware for ESP32-S3 (USB OTG, PWM, 3 sensors, 3 cylinders, linked-list tracker)
+├── Raspberry_Pi5_Code/               # All code deployed on the Raspberry Pi 5 (~/Desktop/3dshapes_detection)
+│   ├── best_ncnn_model/              # YOLO11n-seg model exported to NCNN
+│   ├── snapshots/                    # Auto-created folder storing up to 10,000 snapshots
+│   ├── pi_esp32_comm.py              # Async USB communication, multi-object tracker, countdown state & snapshots
+│   ├── realtime_detectionv2.py       # Main program: Camera + YOLO + ESP32 + Web server on port 8080
+│   ├── setup_cloudflare_tunnel.sh    # One-shot installer for the background Cloudflare Tunnel
+│   ├── test_pi_esp32_usb.py          # Keyboard test tool for USB commands and the web UI
+│   └── web/                          # Real-time web server (standard Python only)
 │       ├── server.py                 # Backend HTTP + WebSocket (/api/ws) + Chunked SSE + Cloudflare IP/Cache
-│       ├── templates/index.html      # Giao diện Trạm Phân Loại Thông Minh (3dshapes-detection.online)
+│       ├── templates/index.html      # Smart Sorting Station UI (3dshapes-detection.online)
 │       └── static/
-│           ├── css/style.css         # Thiết kế kính mờ Sáng / Đêm cực quang, tương thích điện thoại & máy tính
-│           └── js/app.js             # Đồng bộ Same-Origin tức thì 0ms (Optimistic UI + WebSocket)
-└── README.md                         # Tài liệu hướng dẫn vận hành này
+│           ├── css/style.css         # Glassmorphism Bright / Aurora themes, responsive
+│           └── js/app.js             # Same-origin instant sync (Optimistic UI + WebSocket)
+├── README.md                         # This operating guide
 ```
 
 ---
 
-## 3. Triển khai chính thức tên miền `https://3dshapes-detection.online` trên Raspberry Pi 5 (Chỉ cài 1 lần đầu!)
+## 3. Deploying the domain `https://3dshapes-detection.online` on the Raspberry Pi 5 (one-time setup)
 
-Sau khi tên miền **`3dshapes-detection.online`** đã báo trạng thái **`Active`** trên Cloudflare, bạn chỉ cần làm **3 bước duy nhất** dưới đây (1 lần đầu tiên). Từ đó về sau, đường hầm sẽ tự động chạy ngầm cùng hệ điều hành của Pi!
+Once the domain **`3dshapes-detection.online`** shows **`Active`** on Cloudflare, do these **3 steps** once. After that, the tunnel starts automatically with the Pi's operating system.
 
-### Bước 1: Tạo Tunnel và trỏ tên miền trên trang quản trị Cloudflare (2 phút)
+### Step 1: Create the tunnel and route the domain in the Cloudflare dashboard (2 minutes)
 
-1. Mở trang **`https://one.dash.cloudflare.com`** (đăng nhập bằng tài khoản Cloudflare của bạn).
-   *(Nếu lần đầu vào Zero Trust và Cloudflare hỏi chọn gói, chọn gói **Free $0**).*
-2. Ở menu cột trái, vào mục **Networks** $\rightarrow$ **Tunnels** $\rightarrow$ nhấn nút **Create a tunnel**.
-3. Chọn loại **Cloudflared** $\rightarrow$ nhấn **Next** $\rightarrow$ đặt tên tunnel là `pi5-3dshapes` $\rightarrow$ nhấn **Save tunnel**.
-4. Tại màn hình **Install and run a connector**, nhìn xuống khung lệnh cài đặt, bạn sẽ thấy một chuỗi Token dài nằm sau chữ `service install` (dạng `eyJhIjoi...`). **Copy riêng chuỗi Token dài đó** *(giữ bí mật, chỉ dùng ở Bước 2 bên dưới)*.
-5. Bấm **Next** sang tab **Public Hostname** (hoặc **Route Tunnel**), điền như sau để gắn tên miền chính thức vào cổng `8080` của Pi:
-   * **Subdomain:** *(để trống)*
-   * **Domain:** chọn **`3dshapes-detection.online`**
-   * **Service Type:** chọn **`HTTP`**
-   * **URL:** gõ **`127.0.0.1:8080`**
-   * Nhấn **Save tunnel**!
-   *(Tùy chọn: Bạn có thể bấm **Add a public hostname** thêm 1 dòng nữa với Subdomain là `www`, Domain `3dshapes-detection.online` $\rightarrow$ `HTTP` `127.0.0.1:8080` để ai gõ có `www` cũng vào được).*
+1. Open **`https://one.dash.cloudflare.com`** (log in with your Cloudflare account).
+   *(If Zero Trust asks you to choose a plan on first visit, pick the **Free $0** plan.)*
+2. In the left menu go to **Networks** → **Tunnels** → click **Create a tunnel**.
+3. Choose **Cloudflared** → **Next** → name the tunnel `pi5-3dshapes` → **Save tunnel**.
+4. On the **Install and run a connector** screen, look at the install command; a long token appears after `service install` (format `eyJhIjoi...`). **Copy that token** (keep it secret; it is used only in Step 2).
+5. Click **Next** to the **Public Hostname** tab and fill in:
+   * **Subdomain:** *(leave empty)*
+   * **Domain:** **`3dshapes-detection.online`**
+   * **Service Type:** **`HTTP`**
+   * **URL:** **`127.0.0.1:8080`**
+   * Click **Save tunnel**.
+   *(Optional: add another public hostname with Subdomain `www`, same domain, `HTTP` `127.0.0.1:8080`.)*
 
----
+### Step 2: Copy the code and install the background tunnel service on the Raspberry Pi 5
 
-### Bước 2: Chép code mới & Cài dịch vụ Tunnel chạy ngầm vĩnh viễn trên Raspberry Pi 5
-
-1. Từ cửa sổ PowerShell trên máy tính Windows (tại thư mục `3dshapes_detection`), đồng bộ bộ code mới nhất sang Raspberry Pi 5:
+1. From PowerShell on the Windows PC (in the `3dshapes_detection` folder), sync the latest code to the Pi:
    ```powershell
    scp -r Raspberry_Pi5_Code/pi_esp32_comm.py Raspberry_Pi5_Code/realtime_detectionv2.py Raspberry_Pi5_Code/setup_cloudflare_tunnel.sh Raspberry_Pi5_Code/test_pi_esp32_usb.py Raspberry_Pi5_Code/web dvtung@192.168.12.39:~/Desktop/3dshapes_detection/
    ```
-2. Qua cửa sổ **SSH vào Raspberry Pi 5**, chạy script cài đặt tự động kèm chuỗi Token vừa copy ở Bước 1:
+2. In an SSH session on the Pi, run the installer with the token from Step 1:
    ```bash
    cd ~/Desktop/3dshapes_detection
    sed -i 's/\r$//' setup_cloudflare_tunnel.sh
-   bash setup_cloudflare_tunnel.sh <DAN_CHUOI_TOKEN_CLOUDFLARE_VAO_DAY>
+   bash setup_cloudflare_tunnel.sh <CLOUDFLARE_TOKEN_HERE>
    ```
-   Script sẽ tự động tắt chế độ ngủ Wi-Fi của Pi, cài `cloudflared` chuẩn `arm64` và đăng ký dịch vụ chạy ngầm tự khởi động mỗi khi bật nguồn Pi!
+   The script disables Wi-Fi power saving on the Pi, installs the arm64 `cloudflared` binary and registers a systemd service that starts at boot.
 
----
+### Step 3: Daily operation (only ONE SSH window)
 
-### Bước 3: Vận hành hằng ngày (Chỉ cần ĐÚNG 1 cửa sổ SSH!)
-
-Từ bây giờ trở đi, mỗi lần vận hành hệ thống bạn **không bao giờ phải mở cửa sổ PowerShell thứ 2 nữa**:
-
-1. Chỉ cần mở **1 cửa sổ SSH duy nhất** vào Pi và chạy chương trình nhận diện chính:
+1. Open a single SSH session to the Pi and start the main program:
    ```bash
    cd ~/Desktop/3dshapes_detection
    source .venv_ncnn/bin/activate
    python realtime_detectionv2.py
    ```
-2. Mở trình duyệt trên bất kỳ điện thoại (4G/5G) hay máy tính nào ở bất cứ đâu và truy cập thẳng:
-   * **Qua Internet toàn cầu:** **`https://3dshapes-detection.online`**
-   * **Hoặc nội bộ cùng Wi-Fi:** `http://192.168.12.39:8080`
+2. Open the dashboard from any phone (4G/5G) or computer:
+   * **Global (Internet):** **`https://3dshapes-detection.online`**
+   * **Local Wi-Fi:** `http://192.168.12.39:8080`
 
 ---
 
-## 4. Sơ đồ đấu nối & Nạp code ESP32-S3
+## 4. Wiring Diagram & Flashing the ESP32-S3
 
-### Bảng chân kết nối trên ESP32-S3
+### ESP32-S3 pinout
 
-| Thiết bị ngoại vi | Chân ESP32-S3 | Mô tả hoạt động |
+| Peripheral | ESP32-S3 pin | Description |
 | :--- | :---: | :--- |
-| **Cảm biến 1** (trước Xilanh 1) | `GPIO 1` | Tích cực mức THẤP (`LOW` khi có vật che), có `internal pull-up` |
-| **Cảm biến 2** (trước Xilanh 2) | `GPIO 21` | Tích cực mức THẤP (`LOW` khi có vật che), có `internal pull-up` |
-| **Cảm biến 3** (trước Xilanh 3) | `GPIO 39` | Tích cực mức THẤP (`LOW` khi có vật che), có `internal pull-up` |
-| **Van điện từ Xilanh 1** (Cuboid) | `GPIO 40` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `2000 ms` sau CB1) |
-| **Van điện từ Xilanh 2** (Cylinder) | `GPIO 41` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1800 ms` sau CB2) |
-| **Van điện từ Xilanh 3** (Cube) | `GPIO 42` | Xuất mức CAO (`HIGH`) trong `1000 ms` để đẩy vật (trễ `1000 ms` sau CB3) |
-| **Nút nhấn START** | `GPIO 6` | Nhấn nối `GND` để khởi động băng tải |
-| **Nút nhấn STOP** | `GPIO 5` | Nhấn nối `GND` để dừng an toàn băng tải & xoá hàng đợi |
-| **Điều xung PWM Động cơ** | `GPIO 47` | Xung MCPWM tần số `20 kHz` điều tốc êm ái |
-| **Cổng truyền dữ liệu với Pi** | **Cổng `USB` (OTG)** | Cắm cáp dữ liệu USB từ cổng **USB OTG** của ESP32-S3 sang cổng USB của Pi 5 |
+| **Sensor 1** (before Cylinder 1) | `GPIO 1` | Active-LOW (`LOW` when blocked), internal pull-up, 50 ms debounce |
+| **Sensor 2** (before Cylinder 2) | `GPIO 21` | Active-LOW (`LOW` when blocked), internal pull-up, 50 ms debounce |
+| **Sensor 3** (before Cylinder 3) | `GPIO 39` | Active-LOW (`LOW` when blocked), internal pull-up, 50 ms debounce |
+| **Solenoid Cylinder 1** (Cuboid) | `GPIO 40` | HIGH for `1000 ms` to push (delay `2000 ms` after Sensor 1) |
+| **Solenoid Cylinder 2** (Cylinder) | `GPIO 41` | HIGH for `1000 ms` to push (delay `1800 ms` after Sensor 2) |
+| **Solenoid Cylinder 3** (Cube) | `GPIO 42` | HIGH for `1000 ms` to push (delay `1000 ms` after Sensor 3) |
+| **START button** | `GPIO 6` | Short to `GND` to start the conveyor |
+| **STOP button** | `GPIO 5` | Short to `GND` to stop safely and clear the queue |
+| **Motor PWM** | `GPIO 47` | MCPWM at `20 kHz` for smooth speed control |
+| **Pi data link** | **USB (OTG) port** | USB data cable from the ESP32-S3 native USB port to a Pi 5 USB port |
 
-### Build và nạp firmware ESP32-S3
-Thư mục `ESP32_Code/` là project ESP-IDF hoàn chỉnh (ESP-IDF v6.x, tự tải `esp_tinyusb` và `cjson` qua Component Manager). Từ thư mục `ESP32_Code/`, chạy:
+### Building and flashing the ESP32-S3 firmware
+`ESP32_Code/` is a complete ESP-IDF project (ESP-IDF v6.x; pulls `esp_tinyusb` and `cjson` via the Component Manager). From `ESP32_Code/`:
 ```bash
 idf.py set-target esp32s3
 idf.py build
 idf.py -p COMx flash
 ```
-*(Nếu không cắm ESP32-S3, chương trình trên Pi sẽ tự động bật chế độ giả lập `VIRTUAL_ESP32` để bạn vẫn test được toàn bộ Camera AI và giao diện Web tại nhà).*
+*(If no ESP32-S3 is attached, the Pi program falls back to `VIRTUAL_ESP32` simulation so you can still test the AI camera and web UI.)*
 
 ---
 
-## 5. Tóm tắt giao thức USB, WebSocket & REST API
+## 5. USB Protocol, WebSocket & REST API Summary
 
-### Giao thức USB giữa Raspberry Pi 5 và ESP32-S3
-* **Pi 5 $\rightarrow$ ESP32-S3:**
-  * Phát hiện vật mới: `{"event":"new_object","class_id":"0"}` (`"0"`=Cuboid, `"1"`=Cube, `"2"`=Cylinder)
-  * Đổi tốc độ băng tải: `{"event":"set_speed","level":"fast","speed":80}` (`slow`=50, `medium`=65, `fast`=80)
-  * Chạy / dừng băng tải: `{"event":"set_state","running":true | false}`
-  * Đồng bộ trạng thái tức thì khi kết nối USB: `{"event":"get_status"}`
-* **ESP32-S3 $\rightarrow$ Pi 5:**
-  * Xác nhận lệnh: `ACK:<chuỗi_json>`
-  * Phản hồi xilanh đẩy vật: `xilanh1:y, xilanh2:n, xilanh3:n, class_id:0`
-  * Bản tin tốc độ định kỳ: `{"event":"telemetry","speed":65.0,"target_speed":65,"mode":"automatic","running":true}`
+### USB protocol between Raspberry Pi 5 and ESP32-S3
+* **Pi 5 → ESP32-S3:**
+  * New object: `{"event":"new_object","class_id":"0","id":5}` (`"0"` = Cuboid, `"1"` = Cube, `"2"` = Cylinder; `id` is the sequential object ID)
+  * Set conveyor speed: `{"event":"set_speed","level":"fast","speed":90}` (`slow` = 30, `medium` = 60, `fast` = 90)
+  * Run / stop conveyor: `{"event":"set_state","running":true | false}`
+  * Request status on connect: `{"event":"get_status"}`
+* **ESP32-S3 → Pi 5:**
+  * Command acknowledgement: `ACK:<json>`
+  * Push feedback: `xilanh1:y, xilanh2:n, xilanh3:n, class_id:0, id:5`
+  * Miss feedback: `xilanh1:n, xilanh2:n, xilanh3:n, class_id:2, id:5, miss:y, miss_cylinder:2`
+  * Countdown progress: `{"event":"object_progress","id":5,"class_id":"2","count":1,"sensor":1}`
+  * Periodic telemetry: `{"event":"telemetry","speed":60.0,"target_speed":60,"mode":"automatic","running":true}`
 
-### Các kênh thời gian thực & API trên `https://3dshapes-detection.online`
-* **Công khai (Xem trực tiếp):**
-  * `GET /api/ws` (`wss://3dshapes-detection.online/api/ws`) — Kênh **WebSocket 2 chiều** chính (cập nhật trạng thái tức thì, đo ping `ms` và nhận lệnh điều khiển tốc độ cao).
-  * `GET /api/events` — Luồng **Chunked SSE** dự phòng.
-  * `GET /api/status` — Ảnh chụp trạng thái tổng hợp hiện tại.
-  * `GET /snapshots/<ten_anh>` — Phục vụ trực tiếp ảnh chụp vật thể từ bộ đệm RAM / thư mục `snapshots/`.
-  * `GET /api/auth/me`, `POST /api/login`, `POST /api/logout` — Quản lý phiên đăng nhập HMAC.
-* **Yêu cầu xác thực (`401 Unauthorized` nếu chưa đăng nhập):**
+### Real-time channels & API on `https://3dshapes-detection.online`
+* **Public (view only):**
+  * `GET /api/ws` (`wss://3dshapes-detection.online/api/ws`) — main bidirectional **WebSocket** channel (instant state, ping in `ms`, high-speed control commands).
+  * `GET /api/events` — fallback **Chunked SSE** stream.
+  * `GET /api/status` — current aggregated state snapshot (includes `active_objects`).
+  * `GET /snapshots/<file>` — serves object snapshot images from RAM cache / the `snapshots/` folder.
+  * `GET /api/auth/me`, `POST /api/login`, `POST /api/logout` — HMAC session management.
+* **Authentication required (`401 Unauthorized` when logged out):**
   * `POST /api/conveyor`, `POST /api/detection`, `POST /api/speed`, `POST /api/reset`.
 
 ---
 
-## 6. Xử lý lỗi thường gặp & Tùy chọn nâng cao
+## 6. Troubleshooting & Tuning
 
-* **Mở `https://3dshapes-detection.online` báo lỗi `Error 1033` hoặc `502 Bad Gateway`:**
-  * Lỗi `502 Bad Gateway`: Đường hầm Cloudflare đã thông tới Pi, nhưng bạn **chưa bật `python realtime_detectionv2.py`** (hoặc `python web/server.py --demo`) ở cổng `8080` trên Pi. Chỉ cần chạy chương trình lên là vào được ngay!
-  * Lỗi `1033 Argo Tunnel error`: Pi đang tắt nguồn hoặc dịch vụ `cloudflared` chưa bật (`sudo systemctl restart cloudflared`).
-* **Kiểm tra trạng thái đường hầm chạy ngầm trên Pi:**
+* **`Error 1033` or `502 Bad Gateway` on `https://3dshapes-detection.online`:**
+  * `502 Bad Gateway`: the tunnel reaches the Pi but `python realtime_detectionv2.py` is not running on port `8080`. Start it.
+  * `1033 Argo Tunnel error`: the Pi is off or `cloudflared` is not running (`sudo systemctl restart cloudflared`).
+* **Check the tunnel service on the Pi:**
   ```bash
   sudo systemctl status cloudflared --no-pager
   ```
-* **Hiệu chỉnh đơn vị `m/s` hoặc thời gian trễ xilanh:**
-  * Sửa `MAX_SPEED_AT_100_PWM_MS` trong `pi_esp32_comm.py` và `web/server.py` để khớp vận tốc thực của băng tải.
-  * Sửa `position_delay_1`, `position_delay` và `position_delay_3` (riêng xilanh 3 / Cube) ở đầu file `ESP32_Code/esp32_main.c` để căn chỉnh đúng tâm vật khi đẩy.
-* **Bản Demo dự phòng trên GitHub Pages:**
-  Trang `https://dvtung0611.github.io/3dshapes-detection/` vẫn được giữ làm bản mô phỏng tĩnh trên trình duyệt khi bạn tắt nguồn Raspberry Pi.
+* **Tuning `m/s` or cylinder travel delays:**
+  * Adjust `MAX_SPEED_AT_100_PWM_MS` in `pi_esp32_comm.py` and `web/server.py` to match the measured belt speed.
+  * Adjust `position_delay_1`, `position_delay` and `position_delay_3` at the top of `ESP32_Code/esp32_main.c` to center each shape under its cylinder.
+  * Adjust `CONFIRM_TIME` in `pi_esp32_comm.py` to change the confirmation time (default 1.0 s).
+* **Static demo fallback on GitHub Pages:**
+  `https://dvtung0611.github.io/3dshapes-detection/` remains available as a browser-only simulation when the Raspberry Pi is off.
