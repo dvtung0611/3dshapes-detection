@@ -39,7 +39,11 @@
     const STORAGE_AUTH_SESSION_KEY = "pi_dashboard_auth_session";
     const STORAGE_DEMO_USER_KEY = "pi_dashboard_demo_user";
     const STORAGE_THEME_KEY = "pi_dashboard_theme";
+    const STORAGE_GALLERY_EXPAND_KEY = "pi_dashboard_gallery_expanded";
+    const STORAGE_LOG_EXPAND_KEY = "pi_dashboard_log_expanded";
     const AUTH_LOCAL_TTL_MS = 12 * 3600 * 1000;
+    const MAX_CLIENT_EVENTS = 20000;
+    const MAX_CLIENT_SNAPSHOTS = 10000;
 
     const SUPPORTS_CSS_PW_MASK =
         typeof window.CSS !== "undefined" &&
@@ -298,9 +302,38 @@
             Cuboid: document.getElementById("snap-sub-Cuboid"),
             Cylinder: document.getElementById("snap-sub-Cylinder"),
         },
+        snapViewAllBtns: {
+            Cube: document.getElementById("btn-all-snaps-Cube"),
+            Cuboid: document.getElementById("btn-all-snaps-Cuboid"),
+            Cylinder: document.getElementById("btn-all-snaps-Cylinder"),
+        },
 
-        // Cylinders & Timeline
+        // Full Object Snapshot Gallery
+        galleryPanel: document.getElementById("gallery-panel"),
+        galleryTotalBadge: document.getElementById("gallery-total-badge"),
+        btnGalleryExpand: document.getElementById("btn-gallery-expand"),
+        galleryFilterGroup: document.getElementById("gallery-filter-group"),
+        snapFilterCounts: {
+            all: document.getElementById("snap-cnt-all"),
+            Cuboid: document.getElementById("snap-cnt-Cuboid"),
+            Cube: document.getElementById("snap-cnt-Cube"),
+            Cylinder: document.getElementById("snap-cnt-Cylinder"),
+        },
+        snapshotGalleryWrap: document.getElementById("snapshot-gallery-wrap"),
+        snapshotGallery: document.getElementById("snapshot-gallery"),
+
+        // Cylinders & Complete Activity Timeline
+        logTotalBadge: document.getElementById("log-total-badge"),
         lastRawMsg: document.getElementById("last-raw-msg"),
+        logKindGroup: document.getElementById("log-kind-group"),
+        logKindCounts: {
+            all: document.getElementById("log-cnt-all"),
+            detect: document.getElementById("log-cnt-detect"),
+            push: document.getElementById("log-cnt-push"),
+        },
+        logShapeSelect: document.getElementById("log-shape-select"),
+        btnLogExpand: document.getElementById("btn-log-expand"),
+        eventLogContainer: document.getElementById("event-log-container"),
         eventLog: document.getElementById("event-log"),
         cylBoxes: [
             null,
@@ -357,6 +390,10 @@
         snapshotModalMeta: document.getElementById("snapshot-modal-meta"),
         snapshotModalImg: document.getElementById("snapshot-modal-img"),
         btnSnapshotClose: document.getElementById("btn-snapshot-close"),
+        lightboxNavBar: document.getElementById("lightbox-nav-bar"),
+        btnLightboxPrev: document.getElementById("btn-lightbox-prev"),
+        btnLightboxNext: document.getElementById("btn-lightbox-next"),
+        snapshotModalCounter: document.getElementById("snapshot-modal-counter"),
     };
 
     const protectedControls = Array.prototype.slice.call(
@@ -380,12 +417,51 @@
     let previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
     let previousSnapUrls = { Cube: "", Cuboid: "", Cylinder: "" };
     let lastEventId = 0;
-    let renderedEventSig = "";
     let isFirstRender = true;
     let cylTimers = {};
     let liveTagTimers = {};
     let toastTimer = null;
     let lastVisionIconKey = "";
+
+    // Kho lưu trữ đầy đủ toàn bộ lịch sử log & ảnh của mọi vật thể trên trình duyệt
+    const historyStore = {
+        batchId: null,
+        events: [],
+        eventMap: new Map(),
+        maxEventId: 0,
+        snapshots: [],
+        snapMap: new Map(),
+        maxSnapSeq: 0,
+        syncInFlight: false,
+        syncRetryTimer: null,
+        initialSynced: false,
+        lastSyncAttemptAt: 0,
+        snapFilter: "all",
+        logKindFilter: "all",
+        logShapeFilter: "all",
+        galleryExpanded: false,
+        logExpanded: false,
+        lightboxList: [],
+        lightboxIndex: -1,
+    };
+
+    const galleryDomState = {
+        batchId: null,
+        filter: "all",
+        count: -1,
+        firstKey: "",
+        lastKey: "",
+    };
+
+    const logDomState = {
+        batchId: null,
+        kindFilter: "all",
+        shapeFilter: "all",
+        count: -1,
+        firstId: 0,
+        lastId: 0,
+        firstSnap: "",
+    };
 
     // Giữ trạng thái vừa bấm trên giao diện 900ms để không bị nhấp nháy bởi bản tin đang trên đường về
     const optimisticLocks = {
@@ -411,6 +487,7 @@
 
     // Trạng thái mô phỏng phía trình duyệt (dùng trên GitHub Pages khi chưa gắn link Pi)
     const demoSim = {
+        batchId: "demo-batch-1",
         counts: { Cube: 0, Cuboid: 0, Cylinder: 0 },
         detectedByShape: { Cube: 0, Cuboid: 0, Cylinder: 0 },
         cylCounts: { 1: 0, 2: 0, 3: 0 },
@@ -438,6 +515,8 @@
             Cube: null,
             Cylinder: null,
         },
+        allSnapshots: [],
+        snapSeq: 0,
         snapshotCount: 0,
         activeItem: null,
         activeSnapUrl: null,
@@ -615,16 +694,115 @@
         closeModal(els.loginModal);
     }
 
-    function openSnapshotModal(url, titleText, metaText) {
-        const cleanUrl = resolveSnapshotUrl(url);
-        if (!cleanUrl || !els.snapshotModal || !els.snapshotModalImg) return;
+    function normalizeSnapKey(rawUrl) {
+        const u = String(rawUrl || "").trim();
+        if (!u) return "";
+        if (runtimeCfg.apiBase && u.indexOf(runtimeCfg.apiBase) === 0) {
+            const stripped = u.slice(runtimeCfg.apiBase.length);
+            return stripped.startsWith("/") ? stripped : "/" + stripped;
+        }
+        return u;
+    }
+
+    function formatLightboxEntryMeta(item) {
+        if (item.customTitle || item.customMeta) {
+            return {
+                title: item.customTitle || "Ảnh chụp vật thể từ Camera AI",
+                meta: item.customMeta || "Ảnh chụp tự động khi nhận diện vật thể",
+            };
+        }
+        const viName = SHAPE_VI[item.shape] || item.shape || "Vật thể";
+        const seqLabel = item.seq ? ` #${item.seq}` : item.capture_seq ? ` #${item.capture_seq}` : "";
+        const confStr =
+            item.confidence !== null && item.confidence !== undefined
+                ? ` • Độ tin cậy ${Math.round(Number(item.confidence) * 100)}%`
+                : "";
+        const trayStr =
+            item.conveyor_running === false
+                ? " • Băng tải đang dừng"
+                : item.target_cylinder
+                ? ` • Khay số ${item.target_cylinder}`
+                : "";
+        const timeStr = item.time ? `Chụp lúc ${item.time}` : "Ảnh chụp trực tiếp";
+        return {
+            title: `Ảnh chụp vật thể${seqLabel}: ${viName}`,
+            meta: timeStr + confStr + trayStr,
+        };
+    }
+
+    function renderLightboxCurrent() {
+        const list = historyStore.lightboxList;
+        const idx = historyStore.lightboxIndex;
+        if (!list.length || idx < 0 || idx >= list.length || !els.snapshotModalImg) return;
+        const item = list[idx];
+        const cleanUrl = resolveSnapshotUrl(item.url);
+        if (!cleanUrl) return;
+
         els.snapshotModalImg.src = cleanUrl;
+        const info = formatLightboxEntryMeta(item);
         if (els.snapshotModalTitle) {
-            els.snapshotModalTitle.textContent = titleText || "Ảnh chụp vật thể từ Camera AI";
+            els.snapshotModalTitle.textContent = info.title;
         }
         if (els.snapshotModalMeta) {
-            els.snapshotModalMeta.textContent = metaText || "Ảnh chụp tự động khi nhận diện vật thể";
+            els.snapshotModalMeta.textContent = info.meta;
         }
+        if (els.lightboxNavBar) {
+            if (list.length > 1) {
+                els.lightboxNavBar.style.display = "flex";
+                if (els.snapshotModalCounter) {
+                    els.snapshotModalCounter.textContent = `Ảnh ${idx + 1} / ${list.length}`;
+                }
+                if (els.btnLightboxPrev) {
+                    els.btnLightboxPrev.disabled = idx <= 0;
+                }
+                if (els.btnLightboxNext) {
+                    els.btnLightboxNext.disabled = idx >= list.length - 1;
+                }
+            } else {
+                els.lightboxNavBar.style.display = "none";
+            }
+        }
+    }
+
+    function stepLightbox(delta) {
+        if (!els.snapshotModal || !els.snapshotModal.classList.contains("open")) return;
+        const nextIdx = historyStore.lightboxIndex + delta;
+        if (nextIdx < 0 || nextIdx >= historyStore.lightboxList.length) return;
+        historyStore.lightboxIndex = nextIdx;
+        renderLightboxCurrent();
+    }
+
+    function openSnapshotModal(url, titleText, metaText, contextList) {
+        const cleanUrl = resolveSnapshotUrl(url);
+        if (!cleanUrl || !els.snapshotModal || !els.snapshotModalImg) return;
+
+        const targetKey = normalizeSnapKey(url) || cleanUrl;
+        const baseList =
+            Array.isArray(contextList) && contextList.length > 0
+                ? contextList.slice()
+                : historyStore.snapshots.slice();
+
+        let foundIdx = -1;
+        for (let i = 0; i < baseList.length; i++) {
+            const k = normalizeSnapKey(baseList[i].url) || resolveSnapshotUrl(baseList[i].url);
+            if (k === targetKey || resolveSnapshotUrl(baseList[i].url) === cleanUrl) {
+                foundIdx = i;
+                break;
+            }
+        }
+
+        if (foundIdx === -1) {
+            baseList.unshift({
+                url: cleanUrl,
+                customTitle: titleText,
+                customMeta: metaText,
+            });
+            foundIdx = 0;
+        }
+
+        historyStore.lightboxList = baseList;
+        historyStore.lightboxIndex = foundIdx;
+        renderLightboxCurrent();
         openModal(els.snapshotModal, els.btnSnapshotClose);
     }
 
@@ -1427,7 +1605,7 @@
             previousCounts[shape] = val;
         });
 
-        // 7. Cánh tay khí nén & Dòng thời gian thân thiện
+        // 7. Cánh tay khí nén, Kho Ảnh Toàn Bộ Vật Thể & Toàn Bộ Nhật Ký
         els.lastRawMsg.textContent = state.last_cylinder_message || "Đang chờ hoạt động mới";
 
         for (let i = 1; i <= 3; i++) {
@@ -1445,87 +1623,770 @@
                     newest.cylinders.forEach((cylIdx) => flashCylinder(cylIdx));
                 }
             }
-            lastEventId = newest.id;
-
-            const nextEventSig = `${newest.id}:${recentEvents.length}:${newest.snapshot_url || ""}`;
-            if (nextEventSig !== renderedEventSig) {
-                renderedEventSig = nextEventSig;
-                els.eventLog.innerHTML = recentEvents
-                    .map((evt) => {
-                        const viName = SHAPE_VI[evt.shape] || evt.shape || "Vật thể";
-                        if (evt.kind === "detect") {
-                            const confStr =
-                                evt.confidence !== null && evt.confidence !== undefined
-                                    ? ` (${Math.round(Number(evt.confidence) * 100)}%)`
-                                    : "";
-                            let destStr = "";
-                            if (evt.conveyor_running === false) {
-                                destStr = " • Nhận diện khi băng tải đang dừng";
-                            } else if (evt.target_cylinder) {
-                                destStr = ` → điều hướng về Khay số ${evt.target_cylinder}`;
-                            }
-                            const evtSnapUrl = resolveSnapshotUrl(evt.snapshot_url);
-                            const thumbHtml = evtSnapUrl
-                                ? `<button type="button" class="evt-thumb-btn" data-snap-url="${escapeHtml(
-                                      evtSnapUrl
-                                  )}" data-snap-title="${escapeHtml(
-                                      "Ảnh chụp: " + viName
-                                  )}" data-snap-meta="${escapeHtml(
-                                      "Chụp lúc " + evt.time + confStr
-                                  )}" title="Chạm để xem ảnh chụp vật thể"><img src="${escapeHtml(
-                                      evtSnapUrl
-                                  )}" alt="${escapeHtml(viName)}" loading="lazy" /></button>`
-                                : "";
-                            return (
-                                `<li>` +
-                                `<span class="evt-left">` +
-                                `<span class="evt-time">${escapeHtml(evt.time)}</span>` +
-                                `<span class="evt-badge evt-badge-detect">AI nhận diện</span>` +
-                                thumbHtml +
-                                `<span>Phát hiện <strong>${escapeHtml(viName)}</strong>${escapeHtml(confStr)}${escapeHtml(destStr)}</span>` +
-                                `</span>` +
-                                `<span class="evt-raw">${escapeHtml(evt.raw)}</span>` +
-                                `</li>`
-                            );
-                        }
-
-                        const cylLabel =
-                            evt.cylinders && evt.cylinders.length
-                                ? "Khay số " + evt.cylinders.join(", ")
-                                : "Khay hàng";
-                        const pushSnapUrl = resolveSnapshotUrl(evt.snapshot_url);
-                        const pushThumbHtml = pushSnapUrl
-                            ? `<button type="button" class="evt-thumb-btn" data-snap-url="${escapeHtml(
-                                  pushSnapUrl
-                              )}" data-snap-title="${escapeHtml(
-                                  "Ảnh vật thể vào " + cylLabel + ": " + viName
-                              )}" data-snap-meta="${escapeHtml(
-                                  "Phân loại lúc " + evt.time
-                              )}" title="Chạm để xem ảnh vật thể"><img src="${escapeHtml(
-                                  pushSnapUrl
-                              )}" alt="${escapeHtml(viName)}" loading="lazy" /></button>`
-                            : "";
-                        return (
-                            `<li>` +
-                            `<span class="evt-left">` +
-                            `<span class="evt-time">${escapeHtml(evt.time)}</span>` +
-                            `<span class="evt-badge evt-badge-push">Đã phân loại</span>` +
-                            pushThumbHtml +
-                            `<span><strong>${escapeHtml(cylLabel)}</strong> đã đón thành công <strong>${escapeHtml(viName)}</strong></span>` +
-                            `</span>` +
-                            `<span class="evt-raw">${escapeHtml(evt.raw)}</span>` +
-                            `</li>`
-                        );
-                    })
-                    .join("");
+            if (newest.id > lastEventId) {
+                lastEventId = newest.id;
             }
-        } else if (renderedEventSig !== "empty") {
-            renderedEventSig = "empty";
-            els.eventLog.innerHTML =
-                `<li class="event-empty">Chưa có hoạt động nào trong phiên này — Hãy bật băng tải hoặc đưa vật vào Camera để bắt đầu!</li>`;
         }
 
+        syncHistoryFromState(state);
+        renderHistoryViews();
+
         isFirstRender = false;
+    }
+
+    // ==================================================
+    // FULL OBJECT LOG & SNAPSHOT GALLERY ENGINE (100% HISTORY)
+    // ==================================================
+
+    function clearClientHistory(newBatchId) {
+        historyStore.batchId = newBatchId || null;
+        historyStore.events = [];
+        historyStore.eventMap.clear();
+        historyStore.maxEventId = 0;
+        historyStore.snapshots = [];
+        historyStore.snapMap.clear();
+        historyStore.maxSnapSeq = 0;
+        lastEventId = 0;
+        galleryDomState.count = -1;
+        logDomState.count = -1;
+    }
+
+    function compareSnapshotsDesc(a, b) {
+        const seqA = Number(a.seq || 0);
+        const seqB = Number(b.seq || 0);
+        if (seqA > 0 && seqB > 0 && seqA !== seqB) {
+            return seqB - seqA;
+        }
+        const tsA = Number(a.timestamp || 0);
+        const tsB = Number(b.timestamp || 0);
+        if (tsA && tsB && tsA !== tsB) {
+            return tsB - tsA;
+        }
+        return String(b.key || "").localeCompare(String(a.key || ""));
+    }
+
+    function ingestSnapshots(list) {
+        if (!Array.isArray(list) || list.length === 0) return false;
+        let added = false;
+        let changed = false;
+
+        for (let i = 0; i < list.length; i++) {
+            const raw = list[i];
+            if (!raw || !raw.url) continue;
+            const key = normalizeSnapKey(raw.url);
+            if (!key) continue;
+
+            const seqNum = Number(raw.seq || 0);
+            if (seqNum > historyStore.maxSnapSeq) {
+                historyStore.maxSnapSeq = seqNum;
+            }
+
+            const existing = historyStore.snapMap.get(key);
+            if (existing) {
+                if (seqNum && !existing.seq) {
+                    existing.seq = seqNum;
+                    changed = true;
+                }
+                if (raw.confidence !== null && raw.confidence !== undefined && existing.confidence !== raw.confidence) {
+                    existing.confidence = raw.confidence;
+                    changed = true;
+                }
+                if (raw.capture_seq && !existing.capture_seq) {
+                    existing.capture_seq = raw.capture_seq;
+                    changed = true;
+                }
+                if (raw.target_cylinder && !existing.target_cylinder) {
+                    existing.target_cylinder = raw.target_cylinder;
+                    changed = true;
+                }
+                if (raw.time && !existing.time) {
+                    existing.time = raw.time;
+                    changed = true;
+                }
+                if (raw.timestamp && !existing.timestamp) {
+                    existing.timestamp = raw.timestamp;
+                    changed = true;
+                }
+            } else {
+                const rec = {
+                    key: key,
+                    seq: seqNum || 0,
+                    url: raw.url,
+                    shape: raw.shape || "Object",
+                    confidence:
+                        raw.confidence !== null && raw.confidence !== undefined
+                            ? Number(raw.confidence)
+                            : null,
+                    time: raw.time || "",
+                    timestamp: Number(raw.timestamp || 0),
+                    target_cylinder: raw.target_cylinder || null,
+                    conveyor_running:
+                        typeof raw.conveyor_running === "boolean" ? raw.conveyor_running : null,
+                    capture_seq: Number(raw.capture_seq || 0) || null,
+                };
+                historyStore.snapMap.set(key, rec);
+                historyStore.snapshots.push(rec);
+                added = true;
+            }
+        }
+
+        if (added) {
+            historyStore.snapshots.sort(compareSnapshotsDesc);
+            while (historyStore.snapshots.length > MAX_CLIENT_SNAPSHOTS) {
+                const dropped = historyStore.snapshots.pop();
+                if (dropped && dropped.key) {
+                    historyStore.snapMap.delete(dropped.key);
+                }
+            }
+        }
+        return added || changed;
+    }
+
+    function ingestEvents(list) {
+        if (!Array.isArray(list) || list.length === 0) return false;
+        let added = false;
+        let changed = false;
+        const derivedSnaps = [];
+
+        for (let i = 0; i < list.length; i++) {
+            const evt = list[i];
+            if (!evt || typeof evt !== "object") continue;
+            const id = Number(evt.id || 0);
+            if (id <= 0) continue;
+
+            if (id > historyStore.maxEventId) {
+                historyStore.maxEventId = id;
+            }
+
+            const existing = historyStore.eventMap.get(id);
+            if (existing) {
+                if (evt.snapshot_url && !existing.snapshot_url) {
+                    existing.snapshot_url = evt.snapshot_url;
+                    changed = true;
+                }
+            } else {
+                const copy = Object.assign({}, evt, { id: id });
+                historyStore.eventMap.set(id, copy);
+                historyStore.events.push(copy);
+                added = true;
+            }
+
+            if (evt.kind === "detect" && evt.snapshot_url) {
+                const sKey = normalizeSnapKey(evt.snapshot_url);
+                if (sKey && !historyStore.snapMap.has(sKey)) {
+                    derivedSnaps.push({
+                        url: evt.snapshot_url,
+                        shape: evt.shape,
+                        confidence: evt.confidence,
+                        time: evt.time,
+                        timestamp: evt.timestamp || id,
+                        target_cylinder: evt.target_cylinder,
+                        conveyor_running: evt.conveyor_running,
+                        capture_seq: evt.capture_seq,
+                    });
+                }
+            }
+        }
+
+        if (derivedSnaps.length > 0) {
+            ingestSnapshots(derivedSnaps);
+        }
+
+        if (added) {
+            historyStore.events.sort((a, b) => b.id - a.id);
+            while (historyStore.events.length > MAX_CLIENT_EVENTS) {
+                const dropped = historyStore.events.pop();
+                if (dropped && dropped.id) {
+                    historyStore.eventMap.delete(dropped.id);
+                }
+            }
+        }
+        return added || changed;
+    }
+
+    async function requestHistorySync() {
+        if (runtimeCfg.demoMode || historyStore.syncInFlight) return;
+
+        const now = Date.now();
+        const elapsed = now - historyStore.lastSyncAttemptAt;
+        if (elapsed < 900) {
+            if (!historyStore.syncRetryTimer) {
+                historyStore.syncRetryTimer = setTimeout(function () {
+                    historyStore.syncRetryTimer = null;
+                    requestHistorySync();
+                }, 900 - elapsed);
+            }
+            return;
+        }
+
+        historyStore.syncInFlight = true;
+        historyStore.lastSyncAttemptAt = now;
+
+        try {
+            const res = await fetch(apiUrl("/api/history"), { cache: "no-store" });
+            if (res.status === 404) {
+                // Tương thích ngược với server.py bản cũ chưa có route /api/history
+                historyStore.initialSynced = true;
+                return;
+            }
+            if (!res.ok) return;
+            const data = await res.json();
+            if (!data || !data.ok) return;
+
+            if (data.batch_id && historyStore.batchId && data.batch_id !== historyStore.batchId) {
+                clearClientHistory(data.batch_id);
+            } else if (data.batch_id && !historyStore.batchId) {
+                historyStore.batchId = data.batch_id;
+            }
+
+            ingestSnapshots(data.snapshots || []);
+            ingestEvents(data.events || []);
+            historyStore.initialSynced = true;
+            renderHistoryViews();
+        } catch (_err) {
+            // Sẽ tự động đồng bộ lại ở bản tin trạng thái kế tiếp
+        } finally {
+            historyStore.syncInFlight = false;
+        }
+    }
+
+    function syncHistoryFromState(state) {
+        const srvBatch = state.batch_id || null;
+        const srvEventsTotal =
+            typeof state.events_total === "number"
+                ? state.events_total
+                : Array.isArray(state.recent_events)
+                ? state.recent_events.length
+                : 0;
+        const srvSnapsTotal =
+            state.snapshot_storage && typeof state.snapshot_storage.count === "number"
+                ? state.snapshot_storage.count
+                : 0;
+
+        if (srvBatch && historyStore.batchId && srvBatch !== historyStore.batchId) {
+            clearClientHistory(srvBatch);
+        } else if (
+            !srvBatch &&
+            srvEventsTotal === 0 &&
+            srvSnapsTotal === 0 &&
+            (!state.recent_events || state.recent_events.length === 0) &&
+            (historyStore.events.length > 0 || historyStore.snapshots.length > 0)
+        ) {
+            clearClientHistory(null);
+        }
+        if (srvBatch && !historyStore.batchId) {
+            historyStore.batchId = srvBatch;
+        }
+
+        if (Array.isArray(state.recent_snapshots) && state.recent_snapshots.length > 0) {
+            ingestSnapshots(state.recent_snapshots);
+        }
+        if (state.shape_snapshots) {
+            const fallbackShapeSnaps = [];
+            SHAPES.forEach((sh) => {
+                const sRec = state.shape_snapshots[sh];
+                if (sRec && sRec.url) {
+                    const key = normalizeSnapKey(sRec.url);
+                    if (key && !historyStore.snapMap.has(key)) {
+                        fallbackShapeSnaps.push(sRec);
+                    }
+                }
+            });
+            if (fallbackShapeSnaps.length > 0) {
+                ingestSnapshots(fallbackShapeSnaps);
+            }
+        }
+        if (Array.isArray(state.recent_events) && state.recent_events.length > 0) {
+            ingestEvents(state.recent_events);
+        }
+
+        if (!runtimeCfg.demoMode) {
+            const missingEvents = srvEventsTotal > historyStore.events.length;
+            const missingSnaps = srvSnapsTotal > historyStore.snapshots.length;
+            if (!historyStore.initialSynced || missingEvents || missingSnaps) {
+                requestHistorySync();
+            }
+        }
+    }
+
+    function buildGalleryCardHtml(rec, displaySeq) {
+        const imgUrl = resolveSnapshotUrl(rec.url);
+        const viName = SHAPE_VI[rec.shape] || rec.shape || "Vật thể";
+        const seqNum = rec.seq || displaySeq || rec.capture_seq || "";
+        const shapeSeq = rec.capture_seq ? ` #${rec.capture_seq}` : "";
+        const confPct =
+            rec.confidence !== null && rec.confidence !== undefined
+                ? `${Math.round(Number(rec.confidence) * 100)}%`
+                : "";
+        const destText =
+            rec.conveyor_running === false
+                ? "Băng dừng"
+                : rec.target_cylinder
+                ? `Khay ${rec.target_cylinder}`
+                : "Camera AI";
+        const timeText = rec.time || "--:--:--";
+
+        return (
+            `<button type="button" class="snap-gallery-card" data-snap-key="${escapeHtml(
+                rec.key
+            )}" data-snap-url="${escapeHtml(imgUrl)}" title="Chạm để phóng to ảnh ${escapeHtml(
+                viName + shapeSeq
+            )}">` +
+            `<div class="snap-card-media">` +
+            `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(
+                viName + shapeSeq
+            )}" loading="lazy" decoding="async" />` +
+            (seqNum ? `<span class="snap-card-seq">#${escapeHtml(seqNum)}</span>` : "") +
+            (confPct ? `<span class="snap-card-conf">${escapeHtml(confPct)}</span>` : "") +
+            `</div>` +
+            `<div class="snap-card-body">` +
+            `<div class="snap-card-title-row">` +
+            `<span class="snap-card-shape">${escapeHtml(viName + shapeSeq)}</span>` +
+            `<span class="snap-shape-dot dot-${escapeHtml(rec.shape || "Object")}"></span>` +
+            `</div>` +
+            `<div class="snap-card-meta">` +
+            `<span>${escapeHtml(timeText)}</span>` +
+            `<span>${escapeHtml(destText)}</span>` +
+            `</div>` +
+            `</div>` +
+            `</button>`
+        );
+    }
+
+    function buildEventRowHtml(evt) {
+        const viName = SHAPE_VI[evt.shape] || evt.shape || "Vật thể";
+        const idLabel = evt.id ? `#${evt.id}` : "";
+
+        if (evt.kind === "detect") {
+            const confStr =
+                evt.confidence !== null && evt.confidence !== undefined
+                    ? ` (${Math.round(Number(evt.confidence) * 100)}%)`
+                    : "";
+            const seqSuffix = evt.capture_seq ? ` #${evt.capture_seq}` : "";
+            let destStr = "";
+            if (evt.conveyor_running === false) {
+                destStr = " • Nhận diện khi băng tải đang dừng";
+            } else if (evt.target_cylinder) {
+                destStr = ` → điều hướng về Khay số ${evt.target_cylinder}`;
+            }
+            const evtSnapUrl = resolveSnapshotUrl(evt.snapshot_url);
+            const thumbHtml = evtSnapUrl
+                ? `<button type="button" class="evt-thumb-btn" data-snap-url="${escapeHtml(
+                      evtSnapUrl
+                  )}" data-snap-title="${escapeHtml(
+                      "Ảnh chụp: " + viName + seqSuffix
+                  )}" data-snap-meta="${escapeHtml(
+                      "Chụp lúc " + evt.time + confStr
+                  )}" title="Chạm để xem ảnh chụp vật thể"><img src="${escapeHtml(
+                      evtSnapUrl
+                  )}" alt="${escapeHtml(viName)}" loading="lazy" decoding="async" /></button>`
+                : "";
+            return (
+                `<li data-evt-id="${escapeHtml(evt.id)}">` +
+                `<span class="evt-left">` +
+                (idLabel ? `<span class="evt-id-tag">${escapeHtml(idLabel)}</span>` : "") +
+                `<span class="evt-time">${escapeHtml(evt.time)}</span>` +
+                `<span class="evt-badge evt-badge-detect">AI nhận diện</span>` +
+                thumbHtml +
+                `<span>Phát hiện <strong>${escapeHtml(viName + seqSuffix)}</strong>${escapeHtml(
+                    confStr
+                )}${escapeHtml(destStr)}</span>` +
+                `</span>` +
+                `<span class="evt-raw">${escapeHtml(evt.raw)}</span>` +
+                `</li>`
+            );
+        }
+
+        const cylLabel =
+            evt.cylinders && evt.cylinders.length
+                ? "Khay số " + evt.cylinders.join(", ")
+                : "Khay hàng";
+        const pushSeqSuffix = evt.push_seq ? ` #${evt.push_seq}` : "";
+        const pushSnapUrl = resolveSnapshotUrl(evt.snapshot_url);
+        const pushThumbHtml = pushSnapUrl
+            ? `<button type="button" class="evt-thumb-btn" data-snap-url="${escapeHtml(
+                  pushSnapUrl
+              )}" data-snap-title="${escapeHtml(
+                  "Ảnh vật thể vào " + cylLabel + ": " + viName + pushSeqSuffix
+              )}" data-snap-meta="${escapeHtml(
+                  "Phân loại lúc " + evt.time
+              )}" title="Chạm để xem ảnh vật thể"><img src="${escapeHtml(
+                  pushSnapUrl
+              )}" alt="${escapeHtml(viName)}" loading="lazy" decoding="async" /></button>`
+            : "";
+        return (
+            `<li data-evt-id="${escapeHtml(evt.id)}">` +
+            `<span class="evt-left">` +
+            (idLabel ? `<span class="evt-id-tag">${escapeHtml(idLabel)}</span>` : "") +
+            `<span class="evt-time">${escapeHtml(evt.time)}</span>` +
+            `<span class="evt-badge evt-badge-push">Đã phân loại</span>` +
+            pushThumbHtml +
+            `<span><strong>${escapeHtml(cylLabel)}</strong> đã đón thành công <strong>${escapeHtml(
+                viName + pushSeqSuffix
+            )}</strong></span>` +
+            `</span>` +
+            `<span class="evt-raw">${escapeHtml(evt.raw)}</span>` +
+            `</li>`
+        );
+    }
+
+    function renderGalleryDOM() {
+        const allSnaps = historyStore.snapshots;
+        const shapeCounts = { Cuboid: 0, Cube: 0, Cylinder: 0 };
+        for (let i = 0; i < allSnaps.length; i++) {
+            const sh = allSnaps[i].shape;
+            if (shapeCounts[sh] !== undefined) {
+                shapeCounts[sh] += 1;
+            }
+        }
+
+        if (els.snapFilterCounts.all) {
+            els.snapFilterCounts.all.textContent = allSnaps.length.toLocaleString("vi-VN");
+        }
+        SHAPES.forEach((sh) => {
+            if (els.snapFilterCounts[sh]) {
+                els.snapFilterCounts[sh].textContent = shapeCounts[sh].toLocaleString("vi-VN");
+            }
+            const viewAllBtn = els.snapViewAllBtns[sh];
+            if (viewAllBtn) {
+                if (shapeCounts[sh] > 0) {
+                    viewAllBtn.style.display = "";
+                    viewAllBtn.textContent = `Xem toàn bộ ${shapeCounts[sh].toLocaleString("vi-VN")} ảnh →`;
+                } else {
+                    viewAllBtn.style.display = "none";
+                }
+            }
+        });
+
+        const activeFilter = historyStore.snapFilter;
+        const filtered =
+            activeFilter === "all"
+                ? allSnaps
+                : allSnaps.filter((item) => item.shape === activeFilter);
+
+        if (els.galleryTotalBadge) {
+            els.galleryTotalBadge.textContent =
+                activeFilter === "all"
+                    ? `Toàn bộ: ${allSnaps.length.toLocaleString("vi-VN")} ảnh`
+                    : `Đang lọc: ${filtered.length.toLocaleString("vi-VN")} / ${allSnaps.length.toLocaleString("vi-VN")} ảnh`;
+        }
+
+        if (!els.snapshotGallery) return;
+
+        if (filtered.length === 0) {
+            if (galleryDomState.count !== 0 || galleryDomState.filter !== activeFilter) {
+                const emptyText =
+                    allSnaps.length === 0
+                        ? "Chưa có ảnh vật thể nào trong mẻ này — Mọi vật thể được nhận diện sẽ tự động lưu và hiển thị đầy đủ ảnh tại đây!"
+                        : `Chưa có ảnh chụp nào thuộc nhóm ${SHAPE_VI[activeFilter] || activeFilter}.`;
+                els.snapshotGallery.innerHTML = `<div class="gallery-empty">${escapeHtml(emptyText)}</div>`;
+                galleryDomState.batchId = historyStore.batchId;
+                galleryDomState.filter = activeFilter;
+                galleryDomState.count = 0;
+                galleryDomState.firstKey = "";
+                galleryDomState.lastKey = "";
+            }
+            return;
+        }
+
+        const firstKey = filtered[0].key;
+        const lastKey = filtered[filtered.length - 1].key;
+
+        if (
+            galleryDomState.batchId === historyStore.batchId &&
+            galleryDomState.filter === activeFilter &&
+            galleryDomState.count === filtered.length &&
+            galleryDomState.firstKey === firstKey &&
+            galleryDomState.lastKey === lastKey
+        ) {
+            return;
+        }
+
+        const delta = filtered.length - galleryDomState.count;
+        const canPrepend =
+            galleryDomState.batchId === historyStore.batchId &&
+            galleryDomState.filter === activeFilter &&
+            galleryDomState.count > 0 &&
+            delta >= 1 &&
+            delta <= 16 &&
+            filtered[delta] &&
+            filtered[delta].key === galleryDomState.firstKey &&
+            lastKey === galleryDomState.lastKey;
+
+        if (canPrepend) {
+            const newCardsHtml = filtered
+                .slice(0, delta)
+                .map((rec, idx) => buildGalleryCardHtml(rec, filtered.length - idx))
+                .join("");
+            els.snapshotGallery.insertAdjacentHTML("afterbegin", newCardsHtml);
+        } else {
+            els.snapshotGallery.innerHTML = filtered
+                .map((rec, idx) => buildGalleryCardHtml(rec, filtered.length - idx))
+                .join("");
+        }
+
+        galleryDomState.batchId = historyStore.batchId;
+        galleryDomState.filter = activeFilter;
+        galleryDomState.count = filtered.length;
+        galleryDomState.firstKey = firstKey;
+        galleryDomState.lastKey = lastKey;
+    }
+
+    function renderEventLogDOM() {
+        const allEvts = historyStore.events;
+        let detectCnt = 0;
+        let pushCnt = 0;
+        for (let i = 0; i < allEvts.length; i++) {
+            if (allEvts[i].kind === "detect") detectCnt += 1;
+            else pushCnt += 1;
+        }
+
+        if (els.logKindCounts.all) {
+            els.logKindCounts.all.textContent = allEvts.length.toLocaleString("vi-VN");
+        }
+        if (els.logKindCounts.detect) {
+            els.logKindCounts.detect.textContent = detectCnt.toLocaleString("vi-VN");
+        }
+        if (els.logKindCounts.push) {
+            els.logKindCounts.push.textContent = pushCnt.toLocaleString("vi-VN");
+        }
+
+        const kindFilter = historyStore.logKindFilter;
+        const shapeFilter = historyStore.logShapeFilter;
+        const filtered = allEvts.filter((evt) => {
+            if (kindFilter !== "all" && evt.kind !== kindFilter) return false;
+            if (shapeFilter !== "all" && evt.shape !== shapeFilter) return false;
+            return true;
+        });
+
+        if (els.logTotalBadge) {
+            els.logTotalBadge.textContent =
+                kindFilter === "all" && shapeFilter === "all"
+                    ? `Toàn bộ: ${allEvts.length.toLocaleString("vi-VN")} log`
+                    : `Đang lọc: ${filtered.length.toLocaleString("vi-VN")} / ${allEvts.length.toLocaleString("vi-VN")} log`;
+        }
+
+        if (!els.eventLog) return;
+
+        if (filtered.length === 0) {
+            if (
+                logDomState.count !== 0 ||
+                logDomState.kindFilter !== kindFilter ||
+                logDomState.shapeFilter !== shapeFilter
+            ) {
+                const emptyMsg =
+                    allEvts.length === 0
+                        ? "Chưa có hoạt động nào trong phiên này — Hãy bật băng tải hoặc đưa vật vào Camera để bắt đầu!"
+                        : "Không có dòng nhật ký nào khớp với bộ lọc hiện tại.";
+                els.eventLog.innerHTML = `<li class="event-empty">${escapeHtml(emptyMsg)}</li>`;
+                logDomState.batchId = historyStore.batchId;
+                logDomState.kindFilter = kindFilter;
+                logDomState.shapeFilter = shapeFilter;
+                logDomState.count = 0;
+                logDomState.firstId = 0;
+                logDomState.lastId = 0;
+                logDomState.firstSnap = "";
+            }
+            return;
+        }
+
+        const firstId = filtered[0].id;
+        const lastId = filtered[filtered.length - 1].id;
+        const firstSnap = filtered[0].snapshot_url || "";
+
+        if (
+            logDomState.batchId === historyStore.batchId &&
+            logDomState.kindFilter === kindFilter &&
+            logDomState.shapeFilter === shapeFilter &&
+            logDomState.count === filtered.length &&
+            logDomState.firstId === firstId &&
+            logDomState.lastId === lastId &&
+            logDomState.firstSnap === firstSnap
+        ) {
+            return;
+        }
+
+        const delta = filtered.length - logDomState.count;
+        const canPrepend =
+            logDomState.batchId === historyStore.batchId &&
+            logDomState.kindFilter === kindFilter &&
+            logDomState.shapeFilter === shapeFilter &&
+            logDomState.count > 0 &&
+            delta >= 1 &&
+            delta <= 16 &&
+            filtered[delta] &&
+            filtered[delta].id === logDomState.firstId &&
+            lastId === logDomState.lastId;
+
+        if (canPrepend) {
+            const newRowsHtml = filtered.slice(0, delta).map(buildEventRowHtml).join("");
+            els.eventLog.insertAdjacentHTML("afterbegin", newRowsHtml);
+        } else {
+            els.eventLog.innerHTML = filtered.map(buildEventRowHtml).join("");
+        }
+
+        logDomState.batchId = historyStore.batchId;
+        logDomState.kindFilter = kindFilter;
+        logDomState.shapeFilter = shapeFilter;
+        logDomState.count = filtered.length;
+        logDomState.firstId = firstId;
+        logDomState.lastId = lastId;
+        logDomState.firstSnap = firstSnap;
+    }
+
+    function renderHistoryViews() {
+        renderGalleryDOM();
+        renderEventLogDOM();
+    }
+
+    function setGalleryFilter(filterVal) {
+        historyStore.snapFilter = filterVal || "all";
+        if (els.galleryFilterGroup) {
+            const chips = els.galleryFilterGroup.querySelectorAll("[data-snap-filter]");
+            chips.forEach((btn) => {
+                btn.classList.toggle("active", btn.getAttribute("data-snap-filter") === historyStore.snapFilter);
+            });
+        }
+        renderGalleryDOM();
+    }
+
+    function setLogKindFilter(kindVal) {
+        historyStore.logKindFilter = kindVal || "all";
+        if (els.logKindGroup) {
+            const chips = els.logKindGroup.querySelectorAll("[data-log-kind]");
+            chips.forEach((btn) => {
+                btn.classList.toggle("active", btn.getAttribute("data-log-kind") === historyStore.logKindFilter);
+            });
+        }
+        renderEventLogDOM();
+    }
+
+    function applyExpandStates() {
+        if (els.snapshotGalleryWrap && els.btnGalleryExpand) {
+            els.snapshotGalleryWrap.classList.toggle("is-expanded", historyStore.galleryExpanded);
+            els.btnGalleryExpand.classList.toggle("is-expanded", historyStore.galleryExpanded);
+            els.btnGalleryExpand.textContent = historyStore.galleryExpanded
+                ? "Thu gọn khung cuộn"
+                : "Mở rộng hết trang";
+        }
+        if (els.eventLogContainer && els.btnLogExpand) {
+            els.eventLogContainer.classList.toggle("is-expanded", historyStore.logExpanded);
+            els.btnLogExpand.classList.toggle("is-expanded", historyStore.logExpanded);
+            els.btnLogExpand.textContent = historyStore.logExpanded
+                ? "Thu gọn khung cuộn"
+                : "Mở rộng hết trang";
+        }
+    }
+
+    function initHistoryControls() {
+        try {
+            historyStore.galleryExpanded = localStorage.getItem(STORAGE_GALLERY_EXPAND_KEY) === "1";
+            historyStore.logExpanded = localStorage.getItem(STORAGE_LOG_EXPAND_KEY) === "1";
+        } catch (_e) {}
+        applyExpandStates();
+
+        if (els.btnGalleryExpand) {
+            els.btnGalleryExpand.addEventListener("click", function () {
+                historyStore.galleryExpanded = !historyStore.galleryExpanded;
+                try {
+                    localStorage.setItem(
+                        STORAGE_GALLERY_EXPAND_KEY,
+                        historyStore.galleryExpanded ? "1" : "0"
+                    );
+                } catch (_e) {}
+                applyExpandStates();
+            });
+        }
+
+        if (els.btnLogExpand) {
+            els.btnLogExpand.addEventListener("click", function () {
+                historyStore.logExpanded = !historyStore.logExpanded;
+                try {
+                    localStorage.setItem(
+                        STORAGE_LOG_EXPAND_KEY,
+                        historyStore.logExpanded ? "1" : "0"
+                    );
+                } catch (_e) {}
+                applyExpandStates();
+            });
+        }
+
+        if (els.galleryFilterGroup) {
+            els.galleryFilterGroup.addEventListener("click", function (evt) {
+                const chip = evt.target && evt.target.closest
+                    ? evt.target.closest("[data-snap-filter]")
+                    : null;
+                if (chip) {
+                    setGalleryFilter(chip.getAttribute("data-snap-filter"));
+                }
+            });
+        }
+
+        SHAPES.forEach((shape) => {
+            const viewAllBtn = els.snapViewAllBtns[shape];
+            if (viewAllBtn) {
+                viewAllBtn.addEventListener("click", function () {
+                    setGalleryFilter(shape);
+                    if (els.galleryPanel && typeof els.galleryPanel.scrollIntoView === "function") {
+                        els.galleryPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }
+                });
+            }
+        });
+
+        if (els.snapshotGallery) {
+            els.snapshotGallery.addEventListener(
+                "error",
+                function (evt) {
+                    if (evt.target && evt.target.tagName === "IMG") {
+                        const card = evt.target.closest ? evt.target.closest(".snap-gallery-card") : null;
+                        if (card) card.style.display = "none";
+                    }
+                },
+                true
+            );
+            els.snapshotGallery.addEventListener("click", function (evt) {
+                const card = evt.target && evt.target.closest
+                    ? evt.target.closest(".snap-gallery-card")
+                    : null;
+                if (!card || !card.dataset.snapUrl) return;
+                const activeFilter = historyStore.snapFilter;
+                const contextList =
+                    activeFilter === "all"
+                        ? historyStore.snapshots
+                        : historyStore.snapshots.filter((item) => item.shape === activeFilter);
+                openSnapshotModal(card.dataset.snapUrl, "", "", contextList);
+            });
+        }
+
+        if (els.logKindGroup) {
+            els.logKindGroup.addEventListener("click", function (evt) {
+                const chip = evt.target && evt.target.closest
+                    ? evt.target.closest("[data-log-kind]")
+                    : null;
+                if (chip) {
+                    setLogKindFilter(chip.getAttribute("data-log-kind"));
+                }
+            });
+        }
+
+        if (els.logShapeSelect) {
+            els.logShapeSelect.addEventListener("change", function () {
+                historyStore.logShapeFilter = els.logShapeSelect.value || "all";
+                renderEventLogDOM();
+            });
+        }
+
+        if (els.btnLightboxPrev) {
+            els.btnLightboxPrev.addEventListener("click", function () {
+                stepLightbox(-1);
+            });
+        }
+        if (els.btnLightboxNext) {
+            els.btnLightboxNext.addEventListener("click", function () {
+                stepLightbox(1);
+            });
+        }
     }
 
     function escapeHtml(str) {
@@ -1578,6 +2439,7 @@
         const total =
             demoSim.counts.Cube + demoSim.counts.Cuboid + demoSim.counts.Cylinder;
         return {
+            batch_id: demoSim.batchId,
             counts: {
                 Cube: demoSim.counts.Cube,
                 Cuboid: demoSim.counts.Cuboid,
@@ -1623,7 +2485,10 @@
             esp32_connected: true,
             esp32_virtual: true,
             last_cylinder_message: demoSim.lastRaw,
+            events_total: demoSim.recentEvents.length,
+            last_event_id: demoSim.eventSeq,
             recent_events: demoSim.recentEvents.slice(),
+            recent_snapshots: demoSim.allSnapshots.slice(),
         };
     }
 
@@ -1676,34 +2541,49 @@
                     demoSim.vision.last_snapshot_shape = picked.name;
                     demoSim.vision.last_snapshot_confidence = conf;
                     demoSim.vision.last_snapshot_time = nowStr;
-                    demoSim.snapshotCount = Math.min(10000, demoSim.snapshotCount + 1);
+                    demoSim.snapshotCount = Math.min(MAX_CLIENT_SNAPSHOTS, demoSim.snapshotCount + 1);
+                    demoSim.snapSeq += 1;
                     demoSim.detectedByShape[picked.name] =
                         (demoSim.detectedByShape[picked.name] || 0) + 1;
+                    const capSeq = demoSim.detectedByShape[picked.name];
                     demoSim.activeSnapUrl = snapDataUrl;
-                    demoSim.shapeSnapshots[picked.name] = {
+                    const snapRecord = {
+                        seq: demoSim.snapSeq,
                         url: snapDataUrl,
                         shape: picked.name,
                         confidence: conf,
                         time: nowStr,
-                        capture_seq: demoSim.detectedByShape[picked.name],
+                        timestamp: Date.now() / 1000,
+                        target_cylinder: picked.cyl,
+                        conveyor_running: demoSim.running,
+                        capture_seq: capSeq,
                     };
+                    demoSim.shapeSnapshots[picked.name] = snapRecord;
+                    demoSim.allSnapshots.unshift(snapRecord);
+                    if (demoSim.allSnapshots.length > MAX_CLIENT_SNAPSHOTS) {
+                        demoSim.allSnapshots.pop();
+                    }
 
                     demoSim.eventSeq += 1;
                     demoSim.recentEvents.unshift({
                         id: demoSim.eventSeq,
                         kind: "detect",
                         time: nowStr,
+                        timestamp: snapRecord.timestamp,
                         cylinders: [],
                         target_cylinder: picked.cyl,
                         conveyor_running: demoSim.running,
                         shape: picked.name,
                         confidence: conf,
+                        capture_seq: capSeq,
                         snapshot_url: snapDataUrl,
                         raw: demoSim.running
                             ? `camera:${picked.name.toLowerCase()} -> khay ${picked.cyl}`
                             : `camera:${picked.name.toLowerCase()} [băng dừng]`,
                     });
-                    if (demoSim.recentEvents.length > 16) demoSim.recentEvents.pop();
+                    if (demoSim.recentEvents.length > MAX_CLIENT_EVENTS) {
+                        demoSim.recentEvents.pop();
+                    }
                 } else if (cycle === 9 && demoSim.activeItem) {
                     demoSim.vision.stage = "idle";
                     demoSim.vision.shape = null;
@@ -1729,12 +2609,16 @@
                             id: demoSim.eventSeq,
                             kind: "push",
                             time: nowStr,
+                            timestamp: Date.now() / 1000,
                             cylinders: [picked.cyl],
                             shape: picked.name,
+                            push_seq: demoSim.counts[picked.name],
                             snapshot_url: demoSim.activeSnapUrl,
                             raw: rawLine,
                         });
-                        if (demoSim.recentEvents.length > 16) demoSim.recentEvents.pop();
+                        if (demoSim.recentEvents.length > MAX_CLIENT_EVENTS) {
+                            demoSim.recentEvents.pop();
+                        }
                     }
                     demoSim.activeItem = null;
                     demoSim.activeSnapUrl = null;
@@ -2008,11 +2892,15 @@
         }
 
         if (runtimeCfg.demoMode) {
+            demoSim.batchId = "demo-batch-" + Date.now();
             demoSim.counts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
             demoSim.detectedByShape = { Cube: 0, Cuboid: 0, Cylinder: 0 };
             demoSim.cylCounts = { 1: 0, 2: 0, 3: 0 };
             demoSim.shapeSnapshots = { Cuboid: null, Cube: null, Cylinder: null };
+            demoSim.allSnapshots = [];
+            demoSim.snapSeq = 0;
             demoSim.snapshotCount = 0;
+            demoSim.eventSeq = 0;
             demoSim.activeSnapUrl = null;
             demoSim.vision.snapshot_url = null;
             demoSim.vision.last_snapshot_url = null;
@@ -2023,6 +2911,7 @@
             demoSim.recentEvents = [];
             previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
             previousSnapUrls = { Cube: "", Cuboid: "", Cylinder: "" };
+            clearClientHistory(demoSim.batchId);
             renderState(buildDemoSnapshot());
             showToast("✨ Đã làm mới mẻ hàng & xóa sạch thư mục ảnh snapshot", false);
             return;
@@ -2037,7 +2926,9 @@
             if (reply.ok) {
                 previousCounts = { Cube: 0, Cuboid: 0, Cylinder: 0 };
                 previousSnapUrls = { Cube: "", Cuboid: "", Cylinder: "" };
+                clearClientHistory(reply.state ? reply.state.batch_id : null);
                 if (reply.state) renderState(reply.state);
+                else renderHistoryViews();
                 const removedCnt = Number(reply.removed_snapshots || 0);
                 const msg =
                     removedCnt > 0
@@ -2274,6 +3165,14 @@
             [els.loginModal, els.serverModal, els.resetModal, els.snapshotModal].forEach((m) => {
                 if (m && m.classList.contains("open")) closeModal(m);
             });
+        } else if (els.snapshotModal && els.snapshotModal.classList.contains("open")) {
+            if (evt.key === "ArrowLeft") {
+                evt.preventDefault();
+                stepLightbox(-1);
+            } else if (evt.key === "ArrowRight") {
+                evt.preventDefault();
+                stepLightbox(1);
+            }
         }
     });
 
@@ -2326,10 +3225,12 @@
         if (snapBtn) {
             snapBtn.addEventListener("click", function () {
                 if (snapBtn.dataset.snapUrl) {
+                    const shapeList = historyStore.snapshots.filter((item) => item.shape === shape);
                     openSnapshotModal(
                         snapBtn.dataset.snapUrl,
                         snapBtn.dataset.snapTitle,
-                        snapBtn.dataset.snapMeta
+                        snapBtn.dataset.snapMeta,
+                        shapeList
                     );
                 }
             });
@@ -2522,6 +3423,7 @@
     // ==================================================
 
     initTheme();
+    initHistoryControls();
     updateClockAndGreeting();
     setInterval(updateClockAndGreeting, 15000);
     restoreAuthSession();
@@ -2530,6 +3432,7 @@
         startClientDemoSimulation();
     } else {
         fetchStatusOnce();
+        requestHistorySync();
         connectWebSocket();
     }
 })();

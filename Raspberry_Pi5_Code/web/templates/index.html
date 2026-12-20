@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Trạm Phân Loại Thông Minh | 3dshapes-detection.online</title>
-    <link rel="stylesheet" href="static/css/style.css?v=20261207a" />
+    <link rel="stylesheet" href="static/css/style.css?v=20261207b" />
 </head>
 <body>
     <!-- AMBIENT SKY BACKGROUND ORBS -->
@@ -399,6 +399,9 @@
                             <div class="shape-snap-meta">
                                 <strong id="snap-title-Cuboid" class="shape-snap-title">Chưa có ảnh chụp</strong>
                                 <span id="snap-sub-Cuboid" class="shape-snap-sub">Tự động lưu khi nhận diện khối hộp</span>
+                                <button type="button" id="btn-all-snaps-Cuboid" class="shape-view-all-btn" data-filter-shape="Cuboid" style="display: none;">
+                                    Xem toàn bộ 0 ảnh &rarr;
+                                </button>
                             </div>
                         </div>
 
@@ -447,6 +450,9 @@
                             <div class="shape-snap-meta">
                                 <strong id="snap-title-Cube" class="shape-snap-title">Chưa có ảnh chụp</strong>
                                 <span id="snap-sub-Cube" class="shape-snap-sub">Tự động lưu khi nhận diện lập phương</span>
+                                <button type="button" id="btn-all-snaps-Cube" class="shape-view-all-btn" data-filter-shape="Cube" style="display: none;">
+                                    Xem toàn bộ 0 ảnh &rarr;
+                                </button>
                             </div>
                         </div>
 
@@ -494,6 +500,9 @@
                             <div class="shape-snap-meta">
                                 <strong id="snap-title-Cylinder" class="shape-snap-title">Chưa có ảnh chụp</strong>
                                 <span id="snap-sub-Cylinder" class="shape-snap-sub">Tự động lưu khi nhận diện hình trụ</span>
+                                <button type="button" id="btn-all-snaps-Cylinder" class="shape-view-all-btn" data-filter-shape="Cylinder" style="display: none;">
+                                    Xem toàn bộ 0 ảnh &rarr;
+                                </button>
                             </div>
                         </div>
 
@@ -508,14 +517,56 @@
                 </div>
             </section>
 
-            <!-- BOTTOM FULL-WIDTH: SMART ACTUATOR STRIP & CONVERSATIONAL TIMELINE -->
+            <!-- FULL-WIDTH PANEL 1: ALL CAPTURED OBJECT SNAPSHOTS GALLERY -->
+            <section class="glass-panel gallery-panel" id="gallery-panel" aria-labelledby="gallery-heading">
+                <div class="panel-head">
+                    <div>
+                        <h2 id="gallery-heading">Kho Ảnh Toàn Bộ Vật Thể Đã Chụp</h2>
+                        <p class="panel-sub">Hiển thị đầy đủ 100% ảnh snapshot của mọi vật thể đi qua Camera AI trong mẻ hàng</p>
+                    </div>
+                    <div class="panel-head-tools">
+                        <span class="count-summary-pill" id="gallery-total-badge">Toàn bộ: 0 ảnh</span>
+                        <button type="button" id="btn-gallery-expand" class="btn-expand-toggle" title="Mở rộng toàn bộ ảnh ra hết trang hoặc thu gọn trong khung cuộn">
+                            Mở rộng hết trang
+                        </button>
+                    </div>
+                </div>
+
+                <div class="history-toolbar" role="toolbar" aria-label="Bộ lọc kho ảnh vật thể">
+                    <div class="filter-chips" id="gallery-filter-group">
+                        <button type="button" class="filter-chip active" data-snap-filter="all">
+                            Tất cả <span class="chip-count" id="snap-cnt-all">0</span>
+                        </button>
+                        <button type="button" class="filter-chip chip-cuboid" data-snap-filter="Cuboid">
+                            Hình hộp chữ nhật <span class="chip-count" id="snap-cnt-Cuboid">0</span>
+                        </button>
+                        <button type="button" class="filter-chip chip-cube" data-snap-filter="Cube">
+                            Hình lập phương <span class="chip-count" id="snap-cnt-Cube">0</span>
+                        </button>
+                        <button type="button" class="filter-chip chip-cylinder" data-snap-filter="Cylinder">
+                            Hình trụ tròn <span class="chip-count" id="snap-cnt-Cylinder">0</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div id="snapshot-gallery-wrap" class="snapshot-gallery-wrap">
+                    <div id="snapshot-gallery" class="snapshot-gallery">
+                        <div class="gallery-empty">Chưa có ảnh vật thể nào trong mẻ này — Mọi vật thể được nhận diện sẽ tự động lưu và hiển thị đầy đủ ảnh tại đây!</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- FULL-WIDTH PANEL 2: SMART ACTUATOR STRIP & COMPLETE ACTIVITY LOG -->
             <section class="glass-panel activity-panel" aria-labelledby="activity-heading">
                 <div class="panel-head">
                     <div>
-                        <h2 id="activity-heading">Nhịp Đập Trạm Khí Nén &amp; Dòng Thời Gian</h2>
-                        <p class="panel-sub">Theo dõi trực tiếp hành trình từ lúc Camera phát hiện đến khi vào khay</p>
+                        <h2 id="activity-heading">Nhịp Đập Trạm Khí Nén &amp; Toàn Bộ Nhật Ký Vật Thể</h2>
+                        <p class="panel-sub">Hiển thị đầy đủ toàn bộ log nhận diện AI, ảnh chụp đi kèm và lịch sử đẩy vào khay của mọi vật thể</p>
                     </div>
-                    <code class="raw-feedback" id="last-raw-msg" title="Tín hiệu phản hồi gần nhất từ mạch điều khiển">Đang chờ hoạt động mới</code>
+                    <div class="panel-head-tools">
+                        <span class="count-summary-pill" id="log-total-badge">Toàn bộ: 0 log</span>
+                        <code class="raw-feedback" id="last-raw-msg" title="Tín hiệu phản hồi gần nhất từ mạch điều khiển">Đang chờ hoạt động mới</code>
+                    </div>
                 </div>
 
                 <!-- 3 SMART ACTUATOR PILLS -->
@@ -554,8 +605,35 @@
                     </div>
                 </div>
 
-                <!-- HUMAN-FRIENDLY ACTIVITY TIMELINE -->
-                <div class="event-log-container">
+                <!-- COMPLETE LOG FILTER & EXPAND TOOLBAR -->
+                <div class="history-toolbar log-toolbar" role="toolbar" aria-label="Bộ lọc toàn bộ nhật ký">
+                    <div class="filter-chips" id="log-kind-group">
+                        <button type="button" class="filter-chip active" data-log-kind="all">
+                            Tất cả nhật ký <span class="chip-count" id="log-cnt-all">0</span>
+                        </button>
+                        <button type="button" class="filter-chip" data-log-kind="detect">
+                            AI nhận diện <span class="chip-count" id="log-cnt-detect">0</span>
+                        </button>
+                        <button type="button" class="filter-chip" data-log-kind="push">
+                            Đã phân loại <span class="chip-count" id="log-cnt-push">0</span>
+                        </button>
+                    </div>
+
+                    <div class="toolbar-right">
+                        <select id="log-shape-select" class="filter-select" aria-label="Lọc nhật ký theo loại hình khối">
+                            <option value="all">Mọi hình khối</option>
+                            <option value="Cuboid">Hình hộp chữ nhật</option>
+                            <option value="Cube">Hình lập phương</option>
+                            <option value="Cylinder">Hình trụ tròn</option>
+                        </select>
+                        <button type="button" id="btn-log-expand" class="btn-expand-toggle" title="Mở rộng toàn bộ nhật ký ra hết trang hoặc thu gọn trong khung cuộn">
+                            Mở rộng hết trang
+                        </button>
+                    </div>
+                </div>
+
+                <!-- COMPLETE ACTIVITY TIMELINE (ALL LOGS + PHOTOS) -->
+                <div id="event-log-container" class="event-log-container">
                     <ul id="event-log" class="event-log">
                         <li class="event-empty">Chưa có hoạt động nào trong phiên này — Hãy bật băng tải để bắt đầu!</li>
                     </ul>
@@ -700,9 +778,19 @@
             <div class="lightbox-frame">
                 <img id="snapshot-modal-img" alt="Ảnh phóng to vật thể nhận diện" />
             </div>
+
+            <div id="lightbox-nav-bar" class="lightbox-nav-bar" style="display: none;">
+                <button type="button" id="btn-lightbox-prev" class="btn-modal-secondary btn-lightbox-nav">
+                    &larr; Ảnh trước
+                </button>
+                <span id="snapshot-modal-counter" class="lightbox-counter">1 / 1</span>
+                <button type="button" id="btn-lightbox-next" class="btn-modal-secondary btn-lightbox-nav">
+                    Ảnh tiếp &rarr;
+                </button>
+            </div>
         </div>
     </div>
 
-    <script src="static/js/app.js?v=20261207a"></script>
+    <script src="static/js/app.js?v=20261207b"></script>
 </body>
 </html>
