@@ -15,6 +15,7 @@
 #include "esp_err.h"
 #include "esp_timer.h"
 #include "driver/gpio.h"
+#include "driver/uart.h"
 #include "driver/mcpwm_prelude.h"
 
 #include "cJSON.h"
@@ -73,6 +74,14 @@ static const TickType_t position_delay     = pdMS_TO_TICKS(1800); /* Sensor 2/3 
 #define SPEED_STEP_PERCENT              1
 #define STOP_PWM_STEP_PERCENT           5
 #define STEP_TIME_MS                    100
+
+/* Bridge UART (CH343 USB-UART on the board's USB port) -> protocol link to Raspberry Pi.
+ * Console output is disabled (CONFIG_ESP_CONSOLE_NONE) so JSON lines are never interleaved. */
+#define BRIDGE_UART_NUM                 UART_NUM_0
+#define BRIDGE_UART_TX_GPIO             GPIO_NUM_43
+#define BRIDGE_UART_RX_GPIO             GPIO_NUM_44
+#define BRIDGE_UART_BAUDRATE            115200
+#define BRIDGE_UART_RX_BUFSIZE          1024
 
 /* Queue & Buffer Sizes */
 #define ACTUATOR_TASK_STACK_SIZE        4096
@@ -143,6 +152,7 @@ static TaskHandle_t motor_pwm_ramp_task_handle = NULL;
 
 /* USB RX temporary buffer */
 static uint8_t usb_rx_buffer[USB_RX_BUFFER_SIZE];
+static volatile bool bridge_uart_ready = false;
 
 /* Conveyor & Motor PWM state */
 static volatile bool system_running = false;
@@ -993,8 +1003,73 @@ static void usb_cdc_rx_callback(int itf, cdcacm_event_t *event)
     }
 }
 
+static void bridge_uart_rx_task(void *arg)
+{
+    (void)arg;
+    uint8_t chunk[USB_RX_BUFFER_SIZE];
+    while (true) {
+        int rx_size = uart_read_bytes(
+            BRIDGE_UART_NUM, chunk, sizeof(chunk), pdMS_TO_TICKS(20));
+        if (rx_size <= 0) {
+            continue;
+        }
+        usb_message_t message = {
+            .length = (size_t)rx_size,
+        };
+        memcpy(message.data, chunk, (size_t)rx_size);
+        if (xQueueSend(usb_rx_queue, &message, pdMS_TO_TICKS(20)) != pdTRUE) {
+            ESP_LOGW(TAG, "Bridge UART RX queue full; dropping data");
+        }
+    }
+}
+
+static void bridge_uart_init(void)
+{
+    const uart_config_t uart_config = {
+        .baud_rate = BRIDGE_UART_BAUDRATE,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+
+    esp_err_t err = uart_driver_install(
+        BRIDGE_UART_NUM, BRIDGE_UART_RX_BUFSIZE, 0, 0, NULL, 0);
+    if (err == ESP_OK) {
+        err = uart_param_config(BRIDGE_UART_NUM, &uart_config);
+    }
+    if (err == ESP_OK) {
+        err = uart_set_pin(
+            BRIDGE_UART_NUM,
+            BRIDGE_UART_TX_GPIO,
+            BRIDGE_UART_RX_GPIO,
+            UART_PIN_NO_CHANGE,
+            UART_PIN_NO_CHANGE);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Could not init bridge UART: %s", esp_err_to_name(err));
+        return;
+    }
+
+    bridge_uart_ready = true;
+    if (xTaskCreatePinnedToCore(
+            bridge_uart_rx_task, "bridge_uart_rx", 3072, NULL, 6, NULL, 0) != pdPASS) {
+        ESP_LOGE(TAG, "Could not create bridge UART RX task");
+        abort();
+    }
+    ESP_LOGI(TAG, "Bridge UART ready on TX=GPIO%d RX=GPIO%d at %d baud",
+        (int)BRIDGE_UART_TX_GPIO, (int)BRIDGE_UART_RX_GPIO, BRIDGE_UART_BAUDRATE);
+}
+
 static void usb_send_bytes(const char *data, size_t length)
 {
+    if (bridge_uart_ready) {
+        uart_write_bytes(BRIDGE_UART_NUM, data, length);
+    }
+    if (!tud_mounted()) {
+        return;
+    }
     size_t queued = tinyusb_cdcacm_write_queue(
         TINYUSB_CDC_ACM_0, (const uint8_t *)data, length);
     if (queued != length) {
@@ -1142,6 +1217,8 @@ static void usb_otg_init(void)
         ESP_LOGE(TAG, "Could not create USB OTG queues");
         abort();
     }
+
+    bridge_uart_init();
 
     const tinyusb_config_t tusb_config = TINYUSB_DEFAULT_CONFIG();
     ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_config));
