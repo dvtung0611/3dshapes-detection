@@ -264,12 +264,18 @@ class PiESP32Comm:
                 rtscts=False,
                 dsrdtr=False,
             )
-            # Báo cờ DTR=True để TinyUSB CDC-ACM trên ESP32-S3 nhận biết Host đã mở kênh truyền
+            # Cầu USB-UART CH343 (VID 0x1A86) nối RTS->EN, DTR->IO0 qua mạch auto-reset.
+            # Nếu để RTS=True chip ESP32-S3 bị giữ ở trạng thái reset -> phải hạ cả RTS/DTR
+            # để chip chạy bình thường từ flash. Native USB OTG (0x303A) không bị ảnh hưởng.
             try:
-                ser.dtr = True
+                ser.rts = False
             except Exception:
                 pass
-            time.sleep(0.35)
+            try:
+                ser.dtr = False
+            except Exception:
+                pass
+            time.sleep(0.6)
             try:
                 ser.reset_input_buffer()
             except Exception:
