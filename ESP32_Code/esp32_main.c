@@ -52,11 +52,8 @@ static const char *TAG = "SORTING_ESP32";
 
 /* Actuator timing (calibrated for conveyor geometry) */
 static const TickType_t time_position_high = pdMS_TO_TICKS(1000);
-/* Delay measured from the moment the sensor beam is broken (after 50 ms debounce)
- * until the cylinder solenoid fires. Kept short (~0.5 s) so the rod extends while
- * the object is still in front of the cylinder instead of passing it. */
-static const TickType_t position_delay_1   = pdMS_TO_TICKS(500); /* Sensor 1 -> Xilanh 1 */
-static const TickType_t position_delay     = pdMS_TO_TICKS(500); /* Sensor 2/3 -> Xilanh 2/3 */
+static const TickType_t position_delay_1   = pdMS_TO_TICKS(2000); /* Sensor 1 -> Xilanh 1 */
+static const TickType_t position_delay     = pdMS_TO_TICKS(1800); /* Sensor 2/3 -> Xilanh 2/3 */
 
 /* Conveyor Motor PWM Configuration (20 kHz on GPIO 47)
  * 3 Speed Presets:
