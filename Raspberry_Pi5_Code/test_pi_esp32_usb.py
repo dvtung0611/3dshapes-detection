@@ -75,8 +75,8 @@ try:
     while True:
 
         print("\n--- MENU TEST ---")
-        print("0: Cuboid   (Cylinder 1, count = 1)")
-        print("1: Cube     (Cylinder 3, count = 3)")
+        print("0: Cuboid   (Cylinder 3, count = 3)")
+        print("1: Cube     (Cylinder 1, count = 1)")
         print("2: Cylinder (Cylinder 2, count = 2)")
         print("s: Slow     (30% PWM ~ 0.06 m/s)")
         print("m: Medium   (60% PWM ~ 0.12 m/s)")
