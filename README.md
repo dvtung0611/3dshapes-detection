@@ -11,9 +11,11 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 ### Fixed tray / cylinder mapping
 | Class (`class_id`) | 3D shape | Detection sensor | Push arm |
 | :---: | :--- | :---: | :--- |
-| `0` | **Cuboid** | Sensor 1 (`GPIO 1`) | **Tray 1 — Cylinder 1** (`GPIO 40`) |
-| `1` | **Cube** | Sensor 3 (`GPIO 39`) | **Tray 3 — Cylinder 3** (`GPIO 42`) |
+| `0` | **Cuboid** | Sensor 3 (`GPIO 39`) | **Tray 3 — Cylinder 3** (`GPIO 42`) |
+| `1` | **Cube** | Sensor 1 (`GPIO 1`) | **Tray 1 — Cylinder 1** (`GPIO 40`) |
 | `2` | **Cylinder** | Sensor 2 (`GPIO 21`) | **Tray 2 — Cylinder 2** (`GPIO 41`) |
+
+> The shape → cylinder assignment is controlled by the bitmask macros `MASK1`, `MASK2`, `MASK3` in `ESP32_Code/esp32_main.c` (bit `N` = `class_id "N"`). After editing them, update `CLASS_TO_CYLINDER` in `pi_esp32_comm.py` and `SHAPE_TO_CYLINDER` in the web UI to match.
 
 ### Conveyor speed presets
 | Web mode | Technical level | PWM duty | Displayed speed (`m/s`)* | Notes |
@@ -27,8 +29,8 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 ### Multi-object detection with sequential IDs and countdown pushing
 * The camera pipeline processes **every detection in each frame** (not only the first one), so several shapes can be on the belt at the same time.
 * Each confirmed shape is assigned a **sequential ID by order of appearance** (1, 2, 3, ...). A shape is confirmed after it has been continuously tracked for **`CONFIRM_TIME = 1.0 s`** (reduces false positives from noise and motion).
-* Every object carries a **`count` equal to the number of its target cylinder** (Cuboid = 1, Cylinder = 2, Cube = 3). Each sensor the object passes **decrements `count` by 1**, whether or not that sensor belongs to its own cylinder. When `count` reaches `0`, the ESP32 pushes the object at that cylinder after the calibrated travel delay (`position_delay_1 = 2000 ms`, `position_delay = 1800 ms`, `position_delay_3 = 1000 ms`).
-  * Example: a Cylinder (ID 5, `count = 2`) passes Sensor 1 → `count = 1`, no push. It passes Sensor 2 → `count = 0`, Cylinder 2 pushes.
+* Every object carries a **`count` equal to the number of its target cylinder** (Cube = 1, Cylinder = 2, Cuboid = 3). Each sensor the object passes **decrements `count` by 1**, whether or not that sensor belongs to its own cylinder. When `count` reaches `0`, the ESP32 pushes the object at that cylinder after the calibrated travel delay (`position_delay_1 = 1500 ms`, `position_delay = 1500 ms`, `position_delay_3 = 1500 ms`).
+  * Example: a Cuboid (ID 5, `count = 3`) passes Sensor 1 → `count = 2`, Sensor 2 → `count = 1`, Sensor 3 → `count = 0`, Cylinder 3 pushes.
 * If a push misses and the object keeps moving so that its `count` would become negative, the object is **discarded immediately** and a `miss` event is reported to the web UI.
 * Objects are stored in a doubly linked list on the ESP32 (`MAX_TRACKED_OBJECTS = 16`); when the pool is exhausted, the oldest already-pushed node is reclaimed automatically.
 * The web dashboard shows the **active objects** list (ID, shape, remaining count, target cylinder, state) in real time.
@@ -152,9 +154,9 @@ Once the domain **`3dshapes-detection.online`** shows **`Active`** on Cloudflare
 | **Sensor 1** (before Cylinder 1) | `GPIO 1` | Active-LOW (`LOW` when blocked), internal pull-up, 50 ms debounce |
 | **Sensor 2** (before Cylinder 2) | `GPIO 21` | Active-LOW (`LOW` when blocked), internal pull-up, 50 ms debounce |
 | **Sensor 3** (before Cylinder 3) | `GPIO 39` | Active-LOW (`LOW` when blocked), internal pull-up, 50 ms debounce |
-| **Solenoid Cylinder 1** (Cuboid) | `GPIO 40` | HIGH for `1000 ms` to push (delay `2000 ms` after Sensor 1) |
-| **Solenoid Cylinder 2** (Cylinder) | `GPIO 41` | HIGH for `1000 ms` to push (delay `1800 ms` after Sensor 2) |
-| **Solenoid Cylinder 3** (Cube) | `GPIO 42` | HIGH for `1000 ms` to push (delay `1000 ms` after Sensor 3) |
+| **Solenoid Cylinder 1** (Cube) | `GPIO 40` | HIGH for `1000 ms` to push (delay `1500 ms` after Sensor 1) |
+| **Solenoid Cylinder 2** (Cylinder) | `GPIO 41` | HIGH for `1000 ms` to push (delay `1500 ms` after Sensor 2) |
+| **Solenoid Cylinder 3** (Cuboid) | `GPIO 42` | HIGH for `1000 ms` to push (delay `1500 ms` after Sensor 3) |
 | **START button** | `GPIO 6` | Short to `GND` to start the conveyor |
 | **STOP button** | `GPIO 5` | Short to `GND` to stop safely and clear the queue |
 | **Motor PWM** | `GPIO 47` | MCPWM at `20 kHz` for smooth speed control |
@@ -179,6 +181,7 @@ idf.py -p COMx flash
   * Set conveyor speed: `{"event":"set_speed","level":"fast","speed":90}` (`slow` = 30, `medium` = 60, `fast` = 90)
   * Run / stop conveyor: `{"event":"set_state","running":true | false}`
   * Request status on connect: `{"event":"get_status"}`
+  * Reset batch (sent by the web **New batch** button): `{"event":"reset_batch"}` — clears the ESP32 tracked object list and resets all 3 sensor cursors so nothing from the previous batch is still pushed
 * **ESP32-S3 → Pi 5:**
   * Command acknowledgement: `ACK:<json>`
   * Push feedback: `xilanh1:y, xilanh2:n, xilanh3:n, class_id:0, id:5`

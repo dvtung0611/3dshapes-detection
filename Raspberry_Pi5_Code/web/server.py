@@ -261,9 +261,9 @@ asset_cache = StaticAssetCache()
 # SNAPSHOT STORAGE MANAGER (FIFO 10,000 IMAGES CAP)
 # ==================================================
 
-# Fixed shape -> cylinder assignment matching ESP32 firmware:
-#   Xilanh 1 = Cuboid, Xilanh 2 = Cylinder, Xilanh 3 = Cube
-SHAPE_TO_CYLINDER = {"Cuboid": 1, "Cube": 3, "Cylinder": 2}
+# Fixed shape -> cylinder assignment matching ESP32 firmware (MASK1/MASK2/MASK3):
+#   Xilanh 1 = Cube, Xilanh 2 = Cylinder, Xilanh 3 = Cuboid
+SHAPE_TO_CYLINDER = {"Cuboid": 3, "Cube": 1, "Cylinder": 2}
 
 class SnapshotManager:
     """
@@ -1117,7 +1117,7 @@ class SystemStateStore:
         self._cylinders = {
             "xilanh1": {
                 "push_count": 0,
-                "mapped_class": "Cuboid",
+                "mapped_class": "Cube",
                 "last_pushed_at": None,
             },
             "xilanh2": {
@@ -1127,7 +1127,7 @@ class SystemStateStore:
             },
             "xilanh3": {
                 "push_count": 0,
-                "mapped_class": "Cube",
+                "mapped_class": "Cuboid",
                 "last_pushed_at": None,
             },
         }
@@ -2937,8 +2937,8 @@ def _build_demo_svg_data_url(shape_name, conf_val, time_str):
 def _run_demo_simulation(stop_event):
     """Full demo simulation (AI camera scan -> confirm -> cylinder pushes into the tray)."""
     shapes = [
-        (0, "Cuboid", 1),
-        (1, "Cube", 3),
+        (0, "Cuboid", 3),
+        (1, "Cube", 1),
         (2, "Cylinder", 2),
     ]
     demo_state = {

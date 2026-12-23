@@ -21,8 +21,8 @@
     };
 
     const SHAPE_TO_CYLINDER = {
-        Cuboid: 1,
-        Cube: 3,
+        Cuboid: 3,
+        Cube: 1,
         Cylinder: 2,
     };
 
@@ -2576,9 +2576,9 @@
                 fast: { pwm_percent: 90, speed_ms: pwmToMs(90) },
             },
             cylinders: {
-                xilanh1: { push_count: demoSim.cylCounts[1], mapped_class: "Cuboid" },
+                xilanh1: { push_count: demoSim.cylCounts[1], mapped_class: "Cube" },
                 xilanh2: { push_count: demoSim.cylCounts[2], mapped_class: "Cylinder" },
-                xilanh3: { push_count: demoSim.cylCounts[3], mapped_class: "Cube" },
+                xilanh3: { push_count: demoSim.cylCounts[3], mapped_class: "Cuboid" },
             },
             esp32_connected: true,
             esp32_virtual: true,
@@ -2592,8 +2592,8 @@
 
     function startClientDemoSimulation() {
         const shapeDefs = [
-            { cid: 0, name: "Cuboid", cyl: 1 },
-            { cid: 1, name: "Cube", cyl: 3 },
+            { cid: 0, name: "Cuboid", cyl: 3 },
+            { cid: 1, name: "Cube", cyl: 1 },
             { cid: 2, name: "Cylinder", cyl: 2 },
         ];
 

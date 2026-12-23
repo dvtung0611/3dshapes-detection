@@ -37,13 +37,13 @@ CLASS_NAMES = {
     2: "Cylinder",
 }
 
-# Fixed cylinder assignment matching ESP32 firmware:
-#   Cylinder 1 -> Cuboid   (class_id 0)
+# Fixed cylinder assignment matching ESP32 firmware (MASK1/MASK2/MASK3):
+#   Cylinder 1 -> Cube     (class_id 1)
 #   Cylinder 2 -> Cylinder (class_id 2)
-#   Cylinder 3 -> Cube     (class_id 1)
+#   Cylinder 3 -> Cuboid   (class_id 0)
 CLASS_TO_CYLINDER = {
-    0: 1,
-    1: 3,
+    0: 3,
+    1: 1,
     2: 2,
 }
 FIXED_CYLINDER_TO_CLASS = {
@@ -278,6 +278,7 @@ class PiESP32Comm:
         self.tracks = []              # Camera tracks, see _create_track()
         self.active_objects = {}      # id -> active object registry shared with the web UI
         self._next_object_id = 1
+        self._suppress_feedback_until = 0.0  # ignore stale ESP32 feedback right after a batch reset
         self._last_metrics_push = 0.0
         self._last_vision_stage = "idle"
         self._last_vision_class = None
@@ -848,23 +849,19 @@ class PiESP32Comm:
             return self.detection_enabled
 
     def reset_pushed_counts(self):
+        # Clear the ESP32 tracked object list and all 3 sensor cursors first, so no
+        # object from the previous batch can still be counted or pushed.
+        if not self.virtual_mode:
+            self._send_json_command({"event": "reset_batch"})
         with self.state_lock:
             for key in self.pushed_counts:
                 self.pushed_counts[key] = 0
-            for track in self.tracks:
-                track["snapshot_url"] = None
-                if track["confirmed"] and not track["dispatched"]:
-                    track["snapshot_url"] = None
-            # If the conveyor is stopped (or nothing was dispatched), allow the camera to
-            # capture fresh snapshots for a new batch immediately
-            if not self.system_running or not self.active_objects:
-                self._reset_tracks_unlocked()
-                self._clear_waiting_objects_unlocked()
-            else:
-                self._clear_waiting_objects_unlocked()
-            if not self.active_objects:
-                self._next_object_id = 1
-        print("[COUNTS] Reset pushed object counters & active snapshot reference")
+            self._reset_tracks_unlocked()
+            self.active_objects.clear()
+            self._next_object_id = 1
+            # Ignore cylinder feedback still in flight from the previous batch
+            self._suppress_feedback_until = time.monotonic() + 0.25
+        print("[COUNTS] Reset pushed object counters, active objects, tracks & ESP32 object list")
         self._emit_active_objects_update()
         return True
 
@@ -873,6 +870,9 @@ class PiESP32Comm:
     # --------------------------------------------------
 
     def _handle_cylinder_feedback(self, parsed):
+        if time.monotonic() < self._suppress_feedback_until:
+            print(f"[COUNTS] Ignored stale cylinder feedback right after batch reset: {parsed['raw']}")
+            return
         pushed_cylinders = parsed["pushed_cylinders"]
         class_id_raw = parsed["class_id_raw"]
         object_id = parsed.get("id")

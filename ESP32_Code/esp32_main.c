@@ -27,14 +27,14 @@
 /* =========================================================================
  * 1. HARDWARE PINOUT & TIMING CONFIGURATION
  *
- * Fixed cylinder assignment:
- *   - class_id "0" (Cuboid)   -> Sensor 1 (GPIO 1)  -> Cylinder 1 (GPIO 40)
- *   - class_id "1" (Cube)     -> Sensor 3 (GPIO 39) -> Cylinder 3 (GPIO 42)
+ * Fixed cylinder assignment (edit MASK1/MASK2/MASK3 in section 3):
+ *   - class_id "1" (Cube)     -> Sensor 1 (GPIO 1)  -> Cylinder 1 (GPIO 40)
  *   - class_id "2" (Cylinder) -> Sensor 2 (GPIO 21) -> Cylinder 2 (GPIO 41)
+ *   - class_id "0" (Cuboid)   -> Sensor 3 (GPIO 39) -> Cylinder 3 (GPIO 42)
  *
  * Multi-object countdown algorithm:
  *   Each detected object is a node in a FIFO doubly-linked list. Its `count`
- *   starts at its target cylinder number (Cuboid=1, Cylinder=2, Cube=3).
+ *   starts at its target cylinder number (Cube=1, Cylinder=2, Cuboid=3).
  *   Every sensor the object passes decrements `count` by 1 (even if that
  *   sensor is not its target). When `count` reaches 0 the cylinder of that
  *   sensor is scheduled to push after the calibrated travel delay. If a
@@ -51,9 +51,9 @@ static const char *TAG = "SORTING_ESP32";
 #define SENSOR_DEBOUNCE_MS          50
 
 /* Pneumatic Cylinder Solenoid Outputs */
-#define POSITION_1_GPIO             GPIO_NUM_40   /* Cylinder 1: Cuboid   (class_id 0) */
-#define POSITION_2_GPIO             GPIO_NUM_41   /* Cylinder 2: Cylinder (class_id 2) */
-#define POSITION_3_GPIO             GPIO_NUM_42   /* Cylinder 3: Cube     (class_id 1) */
+#define POSITION_1_GPIO             GPIO_NUM_40   /* Cylinder 1: MASK1 classes (class_id 1 = Cube)     */
+#define POSITION_2_GPIO             GPIO_NUM_41   /* Cylinder 2: MASK2 classes (class_id 2 = Cylinder) */
+#define POSITION_3_GPIO             GPIO_NUM_42   /* Cylinder 3: MASK3 classes (class_id 0 = Cuboid)   */
 
 /* Physical Start / Stop Buttons (Active-LOW) */
 #define SYSTEM_START_BUTTON_GPIO    GPIO_NUM_6
@@ -61,9 +61,9 @@ static const char *TAG = "SORTING_ESP32";
 
 /* Actuator timing (calibrated for conveyor geometry) */
 static const TickType_t time_position_high = pdMS_TO_TICKS(1000);
-static const TickType_t position_delay_1   = pdMS_TO_TICKS(2000); /* Sensor 1 -> Cylinder 1 */
-static const TickType_t position_delay     = pdMS_TO_TICKS(1800); /* Sensor 2 -> Cylinder 2 */
-static const TickType_t position_delay_3   = pdMS_TO_TICKS(1000); /* Sensor 3 -> Cylinder 3 (Cube, tuned shorter) */
+static const TickType_t position_delay_1   = pdMS_TO_TICKS(1500); /* Sensor 1 -> Cylinder 1 */
+static const TickType_t position_delay     = pdMS_TO_TICKS(1500); /* Sensor 2 -> Cylinder 2 */
+static const TickType_t position_delay_3   = pdMS_TO_TICKS(1500); /* Sensor 3 -> Cylinder 3 */
 
 /* Conveyor Motor PWM Configuration (20 kHz on GPIO 47)
  * 3 Speed Presets:
@@ -119,7 +119,7 @@ typedef struct object_node {
     bool active;
     int32_t id;                          /* Sequential object id assigned by Pi (0 if unknown) */
     char class_id[CLASS_ID_MAX_LENGTH];  /* "0" Cuboid, "1" Cube, "2" Cylinder */
-    uint8_t target_position;             /* 1: Cuboid, 2: Cylinder, 3: Cube */
+    uint8_t target_position;             /* Target cylinder number (1..3), resolved from MASK1/MASK2/MASK3 */
     int8_t count;                        /* Remaining sensors before push; starts at target_position */
     int8_t push_sensor;                  /* Sensor index (0..2) where push was scheduled, -1 = none */
     bool push_fired;                     /* Push already fired; waiting for downstream sensor / completion */
@@ -198,19 +198,33 @@ static void system_stop_runtime(void);
 
 
 /* =========================================================================
- * 3. FIXED CLASS -> CYLINDER MAPPING
+ * 3. FIXED CLASS -> CYLINDER MAPPING (BITMASK PER CYLINDER)
+ *
+ * Each mask lists the class_ids handled by that cylinder:
+ *   bit 0 = class_id "0" (Cuboid), bit 1 = class_id "1" (Cube),
+ *   bit 2 = class_id "2" (Cylinder).
+ * To move a shape to another cylinder, move its bit between MASK1 / MASK2 /
+ * MASK3 and keep the same assignment on the Raspberry Pi side
+ * (CLASS_TO_CYLINDER in pi_esp32_comm.py / SHAPE_TO_CYLINDER in the web UI).
  * ========================================================================= */
+#define MASK1   (1U << 1)   /* Cylinder 1 <- class_id 1 (Cube)     */
+#define MASK2   (1U << 2)   /* Cylinder 2 <- class_id 2 (Cylinder) */
+#define MASK3   (1U << 0)   /* Cylinder 3 <- class_id 0 (Cuboid)   */
 
 static int fixed_position_for_class_id(const char *class_id)
 {
-    if (strcmp(class_id, "0") == 0) {
-        return 1; /* Cuboid   -> Cylinder 1 */
+    if (class_id == NULL || class_id[0] < '0' || class_id[0] > '9' || class_id[1] != '\0') {
+        return 0;
     }
-    if (strcmp(class_id, "1") == 0) {
-        return 3; /* Cube     -> Cylinder 3 */
+    const uint32_t mask = 1U << (uint32_t)(class_id[0] - '0');
+    if (mask & MASK1) {
+        return 1; /* -> Cylinder 1 */
     }
-    if (strcmp(class_id, "2") == 0) {
-        return 2; /* Cylinder -> Cylinder 2 */
+    if (mask & MASK2) {
+        return 2; /* -> Cylinder 2 */
+    }
+    if (mask & MASK3) {
+        return 3; /* -> Cylinder 3 */
     }
     return 0;
 }
@@ -970,10 +984,11 @@ static void system_buttons_init(void)
  * 7. USB OTG CDC COMMUNICATION WITH RASPBERRY PI 5
  *
  * Supported JSON commands from Pi -> ESP32:
- *   1) {"event":"new_object","class_id":"0","id":5}  (0=Cuboid->Cyl1, 1=Cube->Cyl3, 2=Cylinder->Cyl2)
+ *   1) {"event":"new_object","class_id":"0","id":5}  (0=Cuboid->Cyl3, 1=Cube->Cyl1, 2=Cylinder->Cyl2)
  *   2) {"event":"set_speed","speed":75}              (Set conveyor PWM speed 0..100%)
  *   3) {"event":"set_state","running":true}          (Optional remote Start/Stop via USB)
  *   4) {"event":"get_status"}                        (Immediate telemetry sync)
+ *   5) {"event":"reset_batch"}                       (Clear tracked objects & all sensor cursors)
  *
  * Feedback sent from ESP32 -> Pi:
  *   - ACK:<received_json>
@@ -1122,6 +1137,19 @@ static void process_usb_command(const char *payload)
     /* Command 4: Immediate telemetry sync when Pi connects / hot-plugs over USB */
     if (strcmp(event_item->valuestring, "get_status") == 0) {
         usb_send_speed_telemetry();
+        cJSON_Delete(root);
+        return;
+    }
+
+    /* Command 5: New batch - clear the tracked object list and reset all sensor cursors */
+    if (strcmp(event_item->valuestring, "reset_batch") == 0) {
+        xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
+        object_list_reset();
+        xSemaphoreGive(actuator_queues_mutex);
+        if (sensor_event_queue != NULL) {
+            xQueueReset(sensor_event_queue);
+        }
+        ESP_LOGI(TAG, "Batch reset: object list cleared, all sensor cursors cleared");
         cJSON_Delete(root);
         return;
     }
@@ -1490,7 +1518,8 @@ static void control_tasks_start(void)
 void app_main(void)
 {
     ESP_LOGI(TAG, "Starting 3D Shapes Sorting Controller (USB OTG Mode)");
-    ESP_LOGI(TAG, "Fixed mapping: Cylinder 1=Cuboid, Cylinder 2=Cylinder, Cylinder 3=Cube");
+    ESP_LOGI(TAG, "Fixed mapping: Cylinder 1=Cube, Cylinder 2=Cylinder, Cylinder 3=Cuboid (MASK1=0x%X MASK2=0x%X MASK3=0x%X)",
+        (unsigned)MASK1, (unsigned)MASK2, (unsigned)MASK3);
 
     usb_otg_init();
     actuators_init();
