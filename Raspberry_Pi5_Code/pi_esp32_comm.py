@@ -26,7 +26,7 @@ except ImportError:
 
 BAUDRATE = 115200
 
-CONFIRM_TIME = 1.0       # Object must stay stable for 1.0 s before it is confirmed
+CONFIRM_TIME = 0.5       # Object must stay stable for 0.5 s before it is confirmed
 LOST_TIMEOUT = 0.20      # Track is dropped after 0.20 s without a matching detection
 TRACK_IOU_MIN = 0.20     # Minimum IoU to match a detection to an existing track
 TRACK_CENTER_FACTOR = 0.60  # Fallback match: center distance <= factor * max box side (px)
@@ -1105,7 +1105,7 @@ class PiESP32Comm:
         Process YOLO detections for the current camera frame.
         - Works completely independently of the conveyor (stopped or running).
         - Tracks every object in the frame, assigns sequential IDs (1, 2, 3...) by
-          order of appearance and confirms each object after CONFIRM_TIME (1 s).
+          order of appearance and confirms each object after CONFIRM_TIME (0.5 s).
         - On confirmation, the object is added to the active-object registry, its
           snapshot is captured and (if the belt is running) it is dispatched to the
           ESP32 with its ID for countdown-based pushing.

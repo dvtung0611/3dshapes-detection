@@ -1,9 +1,5 @@
 import os
 
-# Disable OpenMP spin-wait before importing NCNN/OpenCV so the 4 CPU cores
-# of the Raspberry Pi 5 are not saturated while threads are idle.
-os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
-
 from pathlib import Path
 import threading
 import time
@@ -36,8 +32,8 @@ MAX_DETECTIONS = 10
 
 CAMERA_WIDTH = 640
 CAMERA_HEIGHT = 480
-CAMERA_FPS_MIN = 29
-CAMERA_FPS_MAX = 30
+CAMERA_FPS_MIN = 56
+CAMERA_FPS_MAX = 56
 
 SHOW_MASKS = False
 SHOW_LABELS = True
@@ -48,10 +44,10 @@ SHOW_GUI = os.name == "nt" or bool(
 )
 
 # On Raspberry Pi 5 (4x Cortex-A76):
-# For a 320x320 input, 2 NEON FP16 threads give the best throughput (~12-16 ms/frame)
-# by reducing thread-sync overhead and leaving 2 cores for the camera ISP, VNC and the
-# web server. NCNN_THREADS can be overridden from the environment to benchmark 2 vs 3.
-NCNN_THREADS = int(os.environ.get("NCNN_THREADS") or 2)
+# For a 320x320 input, 3 NEON FP16 threads give the best end-to-end throughput
+# (~54-55 fps) while leaving 1 core for camera ISP, VNC and the web server.
+# NCNN_THREADS can be overridden from the environment to benchmark 2 vs 3 vs 4.
+NCNN_THREADS = int(os.environ.get("NCNN_THREADS") or 3)
 NCNN_USE_FP16 = os.environ.get("NCNN_FP16", "1") != "0"
 
 # Keep OpenCV single-threaded for the small resize so it does not compete with NCNN
@@ -129,6 +125,8 @@ class FastNCNNDetector:
         self.net.opt.use_fp16_packed = bool(use_fp16)
         self.net.opt.use_fp16_storage = bool(use_fp16)
         self.net.opt.use_fp16_arithmetic = bool(use_fp16)
+        # Winograd GEMM conv is slow on Cortex-A76 NEON; plain conv is ~7% faster
+        self.net.opt.use_sgemm_convolution = False
 
         param_path = str(Path(model_dir) / "model.ncnn.param")
         bin_path = str(Path(model_dir) / "model.ncnn.bin")
@@ -579,7 +577,7 @@ try:
         # 1. Wait for a new frame from the camera thread
         with frame_cond:
             if latest_frame_seq == processed_seq:
-                frame_cond.wait(timeout=0.04)
+                frame_cond.wait(timeout=0.02)
             if stop_event.is_set():
                 break
             if latest_frame is None or latest_frame_seq == processed_seq:

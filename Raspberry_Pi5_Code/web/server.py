@@ -2582,7 +2582,7 @@ def _optimize_linux_wifi_power_save():
 
 class CloudflareTunnelManager:
     """
-    Automatically exposes https://3dshapes-detection.online as soon as realtime_detectionv2.py runs.
+    Automatically exposes https://3dshapes-detection.online as soon as run_detection.py runs.
     The token is read from a local file (never stored in Git) and cloudflared is downloaded if missing.
     """
 
@@ -2775,7 +2775,7 @@ def _post_internal_event(base_url, event_type, data, callbacks, timeout_sec=2.0)
 
 def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
     """
-    Start the web server in a background thread (used by realtime_detectionv2.py).
+    Start the web server in a background thread (used by run_detection.py).
     If web/server.py is already listening on the port, switch automatically to a
     bidirectional HTTP bridge with a sequential queue (no dropped or reordered log).
     """

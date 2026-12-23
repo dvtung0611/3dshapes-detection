@@ -28,7 +28,7 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 
 ### Multi-object detection with sequential IDs and countdown pushing
 * The camera pipeline processes **every detection in each frame** (not only the first one), so several shapes can be on the belt at the same time.
-* Each confirmed shape is assigned a **sequential ID by order of appearance** (1, 2, 3, ...). A shape is confirmed after it has been continuously tracked for **`CONFIRM_TIME = 1.0 s`** (reduces false positives from noise and motion).
+* Each confirmed shape is assigned a **sequential ID by order of appearance** (1, 2, 3, ...). A shape is confirmed after it has been continuously tracked for **`CONFIRM_TIME = 0.5 s`** (reduces false positives from noise and motion).
 * Every object carries a **`count` equal to the number of its target cylinder** (Cube = 1, Cylinder = 2, Cuboid = 3). Each sensor the object passes **decrements `count` by 1**, whether or not that sensor belongs to its own cylinder. When `count` reaches `0`, the ESP32 pushes the object at that cylinder after the calibrated travel delay (`position_delay_1 = 1500 ms`, `position_delay = 1500 ms`, `position_delay_3 = 1500 ms`).
   * Example: a Cuboid (ID 5, `count = 3`) passes Sensor 1 → `count = 2`, Sensor 2 → `count = 1`, Sensor 3 → `count = 0`, Cylinder 3 pushes.
 * If a push misses and the object keeps moving so that its `count` would become negative, the object is **discarded immediately** and a `miss` event is reported to the web UI.
@@ -37,7 +37,7 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 
 ### Camera pipeline performance
 * Camera target **29–30 FPS** (`CAMERA_FPS_MIN = 29`, `CAMERA_FPS_MAX = 30`), with all detections processed per frame.
-* Detection confirmation time **1.0 s** (`CONFIRM_TIME` in `pi_esp32_comm.py`), lost-track timeout `0.20 s`.
+* Detection confirmation time **0.5 s** (`CONFIRM_TIME` in `pi_esp32_comm.py`), lost-track timeout `0.20 s`.
 
 ### All-in-one architecture on the Raspberry Pi 5 (`https://3dshapes-detection.online`)
 * **A single server — no VPS, no second SSH window:**
@@ -84,7 +84,7 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 │   ├── best_ncnn_model/              # YOLO11n-seg model exported to NCNN
 │   ├── snapshots/                    # Auto-created folder storing up to 10,000 snapshots
 │   ├── pi_esp32_comm.py              # Async USB communication, multi-object tracker, countdown state & snapshots
-│   ├── realtime_detectionv2.py       # Main program: Camera + YOLO + ESP32 + Web server on port 8080
+│   ├── run_detection.py              # Main program: Camera + YOLO + ESP32 + Web server on port 8080
 │   ├── setup_cloudflare_tunnel.sh    # One-shot installer for the background Cloudflare Tunnel
 │   ├── test_pi_esp32_usb.py          # Keyboard test tool for USB commands and the web UI
 │   └── web/                          # Real-time web server (standard Python only)
@@ -121,7 +121,7 @@ Once the domain **`3dshapes-detection.online`** shows **`Active`** on Cloudflare
 
 1. From PowerShell on the Windows PC (in the `3dshapes_detection` folder), sync the latest code to the Pi:
    ```powershell
-   scp -r Raspberry_Pi5_Code/pi_esp32_comm.py Raspberry_Pi5_Code/realtime_detectionv2.py Raspberry_Pi5_Code/setup_cloudflare_tunnel.sh Raspberry_Pi5_Code/test_pi_esp32_usb.py Raspberry_Pi5_Code/web dvtung@192.168.12.39:~/Desktop/3dshapes_detection/
+   scp -r Raspberry_Pi5_Code/pi_esp32_comm.py Raspberry_Pi5_Code/run_detection.py Raspberry_Pi5_Code/setup_cloudflare_tunnel.sh Raspberry_Pi5_Code/test_pi_esp32_usb.py Raspberry_Pi5_Code/web dvtung@192.168.12.39:~/Desktop/3dshapes_detection/
    ```
 2. In an SSH session on the Pi, run the installer with the token from Step 1:
    ```bash
@@ -137,7 +137,7 @@ Once the domain **`3dshapes-detection.online`** shows **`Active`** on Cloudflare
    ```bash
    cd ~/Desktop/3dshapes_detection
    source .venv_ncnn/bin/activate
-   python realtime_detectionv2.py
+   python run_detection.py
    ```
 2. Open the dashboard from any phone (4G/5G) or computer:
    * **Global (Internet):** **`https://3dshapes-detection.online`**
@@ -204,7 +204,7 @@ idf.py -p COMx flash
 ## 6. Troubleshooting & Tuning
 
 * **`Error 1033` or `502 Bad Gateway` on `https://3dshapes-detection.online`:**
-  * `502 Bad Gateway`: the tunnel reaches the Pi but `python realtime_detectionv2.py` is not running on port `8080`. Start it.
+  * `502 Bad Gateway`: the tunnel reaches the Pi but `python run_detection.py` is not running on port `8080`. Start it.
   * `1033 Argo Tunnel error`: the Pi is off or `cloudflared` is not running (`sudo systemctl restart cloudflared`).
 * **Check the tunnel service on the Pi:**
   ```bash
@@ -213,6 +213,6 @@ idf.py -p COMx flash
 * **Tuning `m/s` or cylinder travel delays:**
   * Adjust `MAX_SPEED_AT_100_PWM_MS` in `pi_esp32_comm.py` and `web/server.py` to match the measured belt speed.
   * Adjust `position_delay_1`, `position_delay` and `position_delay_3` at the top of `ESP32_Code/esp32_main.c` to center each shape under its cylinder.
-  * Adjust `CONFIRM_TIME` in `pi_esp32_comm.py` to change the confirmation time (default 1.0 s).
+  * Adjust `CONFIRM_TIME` in `pi_esp32_comm.py` to change the confirmation time (default 0.5 s).
 * **Static demo fallback on GitHub Pages:**
   `https://dvtung0611.github.io/3dshapes-detection/` remains available as a browser-only simulation when the Raspberry Pi is off.
