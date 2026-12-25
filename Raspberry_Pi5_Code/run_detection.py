@@ -65,6 +65,52 @@ SHAPE_COLORS_BGR = {
 
 
 # ==========================================
+# 1.5 STATUS LED (GPIO 26 = header pin 37)
+# ==========================================
+
+LED_GPIO_PIN = 26      # BCM GPIO 26 -> physical pin 37
+LED_HOLD_TIME = 0.3    # keep LED on briefly so a single missed frame does not flicker it
+
+
+class StatusLED:
+    """LED that is lit while the camera is detecting at least one object."""
+
+    def __init__(self, pin):
+        self._led = None
+        self._state = False
+        try:
+            from gpiozero import LED
+            self._led = LED(pin)
+            self._led.off()
+        except Exception as e:
+            print(f"[LED] GPIO {pin} unavailable ({e}) - LED disabled")
+
+    @property
+    def is_on(self):
+        return self._state
+
+    def set(self, on):
+        on = bool(on)
+        if on == self._state:
+            return
+        self._state = on
+        if self._led is not None:
+            try:
+                self._led.on() if on else self._led.off()
+            except Exception as e:
+                print(f"[LED] Error: {e}")
+        print(f"[LED] {'ON' if on else 'OFF'}")
+
+    def close(self):
+        if self._led is not None:
+            try:
+                self._led.off()
+                self._led.close()
+            except Exception:
+                pass
+
+
+# ==========================================
 # 2. FAST NATIVE NCNN DETECTOR (SKIP UNUSED SEG HEAD)
 # ==========================================
 
@@ -408,6 +454,8 @@ web_ctx["set_esp32_connected"](
 
 print("ESP32 communication & Web Dashboard ready!")
 
+status_led = StatusLED(LED_GPIO_PIN)
+
 
 # ==========================================
 # 4. ASYNC PIPELINE THREADS (CAPTURE + GUI DISPLAY)
@@ -551,6 +599,7 @@ fps_start = time.perf_counter()
 display_fps = 0.0
 inference_ms = 0.0
 processed_seq = 0
+led_last_seen = 0.0
 
 
 def _publish_gui_frame(raw_frame, det_list, fallback_plot, paused_flag):
@@ -587,6 +636,7 @@ try:
 
         # 2. Check AI enable/pause state coming from the web dashboard
         if not esp32.is_detection_enabled():
+            status_led.set(False)
             _publish_gui_frame(frame, [], None, True)
             time.sleep(0.03)
             fps_counter = 0
@@ -714,6 +764,14 @@ try:
             snapshot_fn=capture_confirmed_snapshot,
         )
 
+        # 5.5 Status LED: on while the camera sees any object, off when none
+        now_led = time.perf_counter()
+        if detections:
+            led_last_seen = now_led
+            status_led.set(True)
+        elif status_led.is_on and (now_led - led_last_seen) >= LED_HOLD_TIME:
+            status_led.set(False)
+
         # 6. Hand off to the GUI thread asynchronously (0 ms wait on XWayland/VNC)
         if SHOW_GUI:
             fb_plot = (
@@ -762,6 +820,7 @@ finally:
         web_ctx["server"].shutdown()
 
     esp32.close()
+    status_led.close()
 
     if SHOW_GUI:
         cv2.destroyAllWindows()
