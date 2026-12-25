@@ -20,6 +20,12 @@ except ImportError:
     list_ports = None
 
 
+def _log_ts():
+    """Wall-clock timestamp (HH:MM:SS.mmm) for log correlation with the ESP32 log."""
+    t = time.time()
+    return time.strftime("%H:%M:%S", time.localtime(t)) + f".{int((t % 1) * 1000):03d}"
+
+
 # ==================================================
 # CONFIGURATION
 # ==================================================
@@ -593,18 +599,35 @@ class PiESP32Comm:
     def _simulate_virtual_push(self, object_id, class_id):
         """
         Simulate the sensor countdown and cylinder push in virtual mode.
-        The object passes sensors 1..target_cylinder, decrementing `count` each time;
-        when count reaches 0 the target cylinder pushes it.
+        Detection confirmation at Sensor 1 counts as the Sensor 1 pass (count starts at
+        target_cylinder - 1), so the object only passes sensors 2..target_cylinder.
+        When count reaches 0 the target cylinder pushes it.
         """
         cyl = CLASS_TO_CYLINDER[class_id]
-        for sensor in range(1, cyl + 1):
+        remaining = max(0, cyl - 1)
+
+        with self.state_lock:
+            if not (self.running and self.virtual_mode and self.system_running):
+                return
+            obj = self.active_objects.get(object_id)
+            if obj is None:
+                return
+            obj["count"] = remaining
+        print(
+            f"[VIRTUAL SENSOR] id={object_id} {CLASS_NAMES[class_id]} passed sensor 1 "
+            f"-> count={remaining}"
+        )
+        self._emit_active_objects_update()
+
+        push_sensor = 1
+        for sensor in range(2, cyl + 1):
             time.sleep(VIRTUAL_SENSOR_INTERVAL_SEC)
             with self.state_lock:
                 can_push = self.running and self.virtual_mode and self.system_running
             if not can_push:
                 return
 
-            remaining = cyl - sensor
+            remaining = max(0, remaining - 1)
             with self.state_lock:
                 obj = self.active_objects.get(object_id)
                 if obj is None:
@@ -615,17 +638,26 @@ class PiESP32Comm:
                 f"-> count={remaining}"
             )
             self._emit_active_objects_update()
+            push_sensor = sensor
 
-            if remaining == 0:
-                raw_line = (
-                    f"xilanh1:{'y' if sensor == 1 else 'n'}, "
-                    f"xilanh2:{'y' if sensor == 2 else 'n'}, "
-                    f"xilanh3:{'y' if sensor == 3 else 'n'}, "
-                    f"class_id:{class_id}, id:{object_id}"
-                )
-                parsed = parse_cylinder_feedback(raw_line)
-                if parsed is not None:
-                    self._handle_cylinder_feedback(parsed)
+        if cyl == 1:
+            # Cube: the push is scheduled at detection confirmation and fires after
+            # position_delay_1 (500 ms), which the virtual interval approximates.
+            time.sleep(VIRTUAL_SENSOR_INTERVAL_SEC)
+            with self.state_lock:
+                can_push = self.running and self.virtual_mode and self.system_running
+            if not can_push:
+                return
+
+        raw_line = (
+            f"xilanh1:{'y' if push_sensor == 1 else 'n'}, "
+            f"xilanh2:{'y' if push_sensor == 2 else 'n'}, "
+            f"xilanh3:{'y' if push_sensor == 3 else 'n'}, "
+            f"class_id:{class_id}, id:{object_id}"
+        )
+        parsed = parse_cylinder_feedback(raw_line)
+        if parsed is not None:
+            self._handle_cylinder_feedback(parsed)
 
     # --------------------------------------------------
     # LOW-LEVEL JSON SENDER
@@ -713,7 +745,7 @@ class PiESP32Comm:
                 if obj is not None:
                     obj["state"] = "in_transit"
             print(
-                f"[TX] id={id_label} {CLASS_NAMES[class_id]} "
+                f"[TX] {_log_ts()} id={id_label} {CLASS_NAMES[class_id]} "
                 f"| class_id={class_id} -> Cylinder {CLASS_TO_CYLINDER[class_id]}"
             )
             return True
@@ -910,12 +942,12 @@ class PiESP32Comm:
         id_label = object_id if object_id is not None else "-"
         if is_miss:
             print(
-                f"[MISS] id={id_label} {cyl_summary} | Missed Cylinder {miss_cylinder} "
+                f"[MISS] {_log_ts()} id={id_label} {cyl_summary} | Missed Cylinder {miss_cylinder} "
                 f"-> object discarded | Shape={pushed_label}"
             )
         else:
             print(
-                f"[CYLINDER] id={id_label} {cyl_summary} | Pushed={pushed_label} | "
+                f"[CYLINDER] {_log_ts()} id={id_label} {cyl_summary} | Pushed={pushed_label} | "
                 f"Counts: Cube={counts_snapshot['Cube']}, "
                 f"Cuboid={counts_snapshot['Cuboid']}, "
                 f"Cylinder={counts_snapshot['Cylinder']}"
@@ -956,13 +988,22 @@ class PiESP32Comm:
         with self.state_lock:
             obj = self.active_objects.get(object_id)
             if obj is None:
+                shape_guess = (
+                    CLASS_NAMES.get(int(class_id_raw))
+                    if class_id_raw in ("0", "1", "2")
+                    else "?"
+                )
+                print(
+                    f"[PROGRESS] {_log_ts()} id={object_id} {shape_guess} passed sensor {sensor} "
+                    f"-> count={count} (ignored: id not active on Pi)"
+                )
                 return
             obj["count"] = count
             obj["state"] = "in_transit"
             shape_name = obj["shape"]
 
         print(
-            f"[PROGRESS] id={object_id} {shape_name} passed sensor {sensor} -> count={count}"
+            f"[PROGRESS] {_log_ts()} id={object_id} {shape_name} passed sensor {sensor} -> count={count}"
         )
         self._emit_active_objects_update()
 
@@ -1040,7 +1081,8 @@ class PiESP32Comm:
                 obj = self.active_objects.get(track["id"])
                 if obj is not None:
                     obj["state"] = "confirmed"
-                    obj["count"] = obj["target_cylinder"]
+                    # Detection confirmation counts as the Sensor 1 pass.
+                    obj["count"] = max(0, obj["target_cylinder"] - 1)
         # Objects already on the belt with no matching track are discarded by the ESP32
         for object_id in list(self.active_objects.keys()):
             obj = self.active_objects[object_id]
@@ -1081,7 +1123,7 @@ class PiESP32Comm:
             "dispatched": False,
         }
         self.tracks.append(track)
-        print(f"[TRACK] New object id={object_id} candidate={CLASS_NAMES.get(class_id, class_id)}")
+        print(f"[TRACK] {_log_ts()} New object id={object_id} candidate={CLASS_NAMES.get(class_id, class_id)}")
         return track
 
     def _remove_track_unlocked(self, track):
@@ -1174,11 +1216,19 @@ class PiESP32Comm:
                             if (now - track["candidate_start"]) >= CONFIRM_TIME:
                                 to_confirm.append((track, det_cid, track["conf"]))
                     else:
-                        track["class_id"] = det_cid
-                        # Object swapped under the camera (e.g. belt stopped, manual test)
-                        if det_cid != track["sent_class"]:
+                        # A dispatched object is already queued on the ESP32: a late
+                        # class flip while it leaves the camera must NOT demote and
+                        # re-send it, which would create a duplicate queue node with
+                        # the same id on the ESP32 and shift all downstream counts.
+                        if det_cid != track["sent_class"] and track.get("dispatched"):
+                            track["class_id"] = track["sent_class"]
+                        elif det_cid != track["sent_class"]:
+                            track["class_id"] = det_cid
+                            # Object swapped under the camera (e.g. belt stopped, manual test)
                             self._demote_track_unlocked(track, det_cid, now)
                             emit_events.append(("scanning", track["id"], det_cid, track["conf"], None))
+                        else:
+                            track["class_id"] = det_cid
 
                 # ---- 2. New detections -> new tracks with sequential IDs ----
                 for di, det in enumerate(norm):
@@ -1198,7 +1248,7 @@ class PiESP32Comm:
                         was_confirmed = track["confirmed"]
                         self._remove_track_unlocked(track)
                         if was_confirmed:
-                            print(f"[TRACK] Object id={track['id']} left detection zone")
+                            print(f"[TRACK] {_log_ts()} Object id={track['id']} left detection zone")
                         if not self.tracks:
                             emit_events.append(("idle", None, None, None, None))
 
@@ -1259,7 +1309,8 @@ class PiESP32Comm:
                         "class_id": cid,
                         "shape": CLASS_NAMES[cid],
                         "target_cylinder": target_cyl,
-                        "count": target_cyl,
+                        # Detection confirmation at Sensor 1 counts as the Sensor 1 pass.
+                        "count": max(0, target_cyl - 1),
                         "state": "confirmed",
                         "snapshot_url": None,
                         "created_at": time.time(),
@@ -1281,17 +1332,17 @@ class PiESP32Comm:
                         if obj is not None:
                             obj["state"] = "in_transit"
                     print(
-                        f"[CONFIRMED] id={object_id} {CLASS_NAMES[cid]} after {elapsed:.2f}s "
+                        f"[CONFIRMED] {_log_ts()} id={object_id} {CLASS_NAMES[cid]} after {elapsed:.2f}s "
                         f"-> Dispatched to Cylinder {target_cyl}"
                     )
                 else:
                     print(
-                        f"[CONFIRMED] id={object_id} {CLASS_NAMES[cid]} after {elapsed:.2f}s "
+                        f"[CONFIRMED] {_log_ts()} id={object_id} {CLASS_NAMES[cid]} after {elapsed:.2f}s "
                         f"(USB pending)"
                     )
             else:
                 print(
-                    f"[CONFIRMED] id={object_id} {CLASS_NAMES[cid]} after {elapsed:.2f}s "
+                    f"[CONFIRMED] {_log_ts()} id={object_id} {CLASS_NAMES[cid]} after {elapsed:.2f}s "
                     f"(Conveyor stopped - live camera recognition active)"
                 )
 
