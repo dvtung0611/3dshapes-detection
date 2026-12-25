@@ -48,7 +48,8 @@ def send_detected_object(cid):
             "class_id": cid,
             "shape": shape_name,
             "target_cylinder": target_cyl,
-            "count": target_cyl,
+            # Detection confirmation counts as the Sensor 1 pass.
+            "count": max(0, target_cyl - 1),
             "state": "confirmed",
             "snapshot_url": snap_url,
             "created_at": time.time(),
@@ -75,9 +76,9 @@ try:
     while True:
 
         print("\n--- MENU TEST ---")
-        print("0: Cuboid   (Cylinder 3, count = 3)")
-        print("1: Cube     (Cylinder 1, count = 1)")
-        print("2: Cylinder (Cylinder 2, count = 2)")
+        print("0: Cuboid   (Cylinder 3, count = 2)")
+        print("1: Cube     (Cylinder 1, count = 0, push at Sensor 1)")
+        print("2: Cylinder (Cylinder 2, count = 1)")
         print("s: Slow     (30% PWM ~ 0.06 m/s)")
         print("m: Medium   (60% PWM ~ 0.12 m/s)")
         print("f: Fast     (90% PWM ~ 0.18 m/s)")
