@@ -56,38 +56,6 @@ FIXED_CYLINDER_TO_CLASS = {
     cyl: cid for cid, cyl in CLASS_TO_CYLINDER.items()
 }
 
-# 3 Conveyor Speed Presets (% PWM)
-SPEED_PRESETS = {
-    "slow": 30,
-    "medium": 60,
-    "fast": 90,
-}
-
-# Linear belt speed (m/s) at 100% PWM.
-# With 0.20 m/s @ 100% PWM:
-#   - Slow   (30% PWM) = 0.06 m/s
-#   - Medium (60% PWM) = 0.12 m/s
-#   - Fast   (90% PWM) = 0.18 m/s
-# (Adjust this constant to the value measured on the real conveyor)
-MAX_SPEED_AT_100_PWM_MS = 0.20
-
-# Simulated travel time per sensor when testing without a real ESP32 (seconds)
-VIRTUAL_SENSOR_INTERVAL_SEC = 0.45
-
-
-def pwm_to_ms(pwm_percent):
-    """Convert PWM duty (%) to linear belt speed (m/s)."""
-    return round((max(0.0, float(pwm_percent)) / 100.0) * MAX_SPEED_AT_100_PWM_MS, 3)
-
-
-def speed_level_from_pwm(pwm_percent):
-    """Return the speed level name (slow / medium / fast / stopped) for a PWM duty."""
-    pct = float(pwm_percent)
-    if pct <= 0.5:
-        return "stopped"
-    closest = min(SPEED_PRESETS.items(), key=lambda kv: abs(pct - kv[1]))
-    return closest[0]
-
 
 # ==================================================
 # USB PORT DETECTION (PRIORITIZE ESPRESSIF USB OTG)
@@ -300,14 +268,10 @@ class PiESP32Comm:
         }
         self.cylinder_to_class = dict(FIXED_CYLINDER_TO_CLASS)
 
-        # Default preset: Medium (60% PWM)
-        self.conveyor_speed = 0.0
-        self.target_speed = SPEED_PRESETS["medium"]
-        self.speed_level = "medium"
+        # Conveyor run state (single fixed "Standard" speed, no speed control)
         self.system_mode = "stopped"
         self.system_running = False
         self._last_logged_mode = None
-        self._last_logged_target = None
 
         self.running = True
 
@@ -323,7 +287,6 @@ class PiESP32Comm:
                 )
             self.virtual_mode = True
             self.port = "VIRTUAL_ESP32"
-            self.conveyor_speed = float(SPEED_PRESETS["medium"])
             self.system_mode = "automatic"
             self.system_running = True
             print(
@@ -376,7 +339,7 @@ class PiESP32Comm:
                 self.ser = ser
                 self.port = port_name
 
-            # Ask the ESP32 to send its real status and sync the selected speed level
+            # Ask the ESP32 for its current run state
             self._send_json_command({"event": "get_status"})
             return True
         except Exception as err:
@@ -497,14 +460,11 @@ class PiESP32Comm:
                         with self.state_lock:
                             self.virtual_mode = False
                             self._ever_had_hardware = True
-                            self.conveyor_speed = 0.0
                             self.system_running = False
                             self.system_mode = "stopped"
                             self._clear_in_transit_objects_unlocked()
-                            lvl = self.speed_level
                         print(f"[USB HOTPLUG] ESP32-S3 detected at {candidate_port} -> switching to real hardware control!")
                         self._notify_connection(True, virtual=False)
-                        self.send_speed_level(lvl)
                         continue
 
                 self._step_virtual_telemetry()
@@ -514,11 +474,8 @@ class PiESP32Comm:
             if self.ser is None:
                 candidate_port = self._fixed_port or find_esp32_port()
                 if candidate_port and self._open_serial_port(candidate_port):
-                    with self.state_lock:
-                        lvl = self.speed_level
                     print(f"[USB RECONNECT] Reconnected to ESP32-S3 at {candidate_port}!")
                     self._notify_connection(True, virtual=False)
-                    self.send_speed_level(lvl)
                 else:
                     time.sleep(1.0)
                 continue
@@ -559,7 +516,6 @@ class PiESP32Comm:
                 print(f"[USB DISCONNECTED] Lost connection to ESP32 temporarily ({error}). Waiting to reconnect...")
                 self._close_serial_port()
                 with self.state_lock:
-                    self.conveyor_speed = 0.0
                     self.system_running = False
                     self.system_mode = "stopped"
                     self._on_conveyor_stopped_unlocked()
@@ -568,32 +524,15 @@ class PiESP32Comm:
 
     def _step_virtual_telemetry(self):
         with self.state_lock:
-            configured_target = int(self.target_speed)
-            effective_target = float(configured_target) if self.system_running else 0.0
-            current = self.conveyor_speed
-
-            step = 5.0
-            if abs(effective_target - current) <= step:
-                current = effective_target
-            elif current < effective_target:
-                current += step
-            else:
-                current -= step
-
-            self.conveyor_speed = round(current, 1)
             running = self.system_running
             mode = "automatic" if running else "stopped"
-            is_ramping = abs(effective_target - current) > 0.05
 
         self._handle_telemetry({
-            "speed": current,
-            "target_speed": configured_target,
             "mode": mode,
             "running": running,
         })
 
-        wait_sec = 0.10 if is_ramping else 0.40
-        self.virtual_wake_event.wait(timeout=wait_sec)
+        self.virtual_wake_event.wait(timeout=0.40)
         self.virtual_wake_event.clear()
 
     def _simulate_virtual_push(self, object_id, class_id):
@@ -774,55 +713,6 @@ class PiESP32Comm:
                     obj = self.active_objects.get(object_id)
                     if obj is not None:
                         obj["state"] = "in_transit"
-
-    def send_speed_level(self, level):
-        """
-        Set the conveyor speed level:
-          - 'slow'   -> 30% PWM (0.06 m/s)
-          - 'medium' -> 60% PWM (0.12 m/s)
-          - 'fast'   -> 90% PWM (0.18 m/s)
-        """
-        lvl = str(level).strip().lower()
-        if lvl not in SPEED_PRESETS:
-            print(f"[ERROR] Invalid speed level: {level} (expected slow, medium, fast)")
-            return False
-
-        pwm_val = SPEED_PRESETS[lvl]
-
-        with self.state_lock:
-            self.speed_level = lvl
-            self.target_speed = pwm_val
-            is_virtual = self.virtual_mode
-
-        if is_virtual:
-            self.virtual_wake_event.set()
-            print(
-                f"[VIRTUAL SPEED] Level={lvl.upper()} "
-                f"({pwm_val}% PWM ~ {pwm_to_ms(pwm_val):.2f} m/s)"
-            )
-            return True
-
-        payload = {
-            "event": "set_speed",
-            "level": lvl,
-            "speed": pwm_val,
-        }
-        log_msg = (
-            f"[TX] Set speed level = {lvl.upper()} "
-            f"({pwm_val}% PWM ~ {pwm_to_ms(pwm_val):.2f} m/s)"
-        )
-        return self._send_json_command_async(payload, log_msg=log_msg)
-
-    def send_speed(self, speed_or_level):
-        """Accept a level name ('slow'/'medium'/'fast') or a PWM percentage (30/60/90)."""
-        if isinstance(speed_or_level, str) and speed_or_level.strip().lower() in SPEED_PRESETS:
-            return self.send_speed_level(speed_or_level)
-
-        pct = float(speed_or_level)
-        lvl = speed_level_from_pwm(pct)
-        if lvl == "stopped":
-            return self.send_running_state(False)
-        return self.send_speed_level(lvl)
 
     def send_running_state(self, running):
         """
@@ -1008,20 +898,13 @@ class PiESP32Comm:
         self._emit_active_objects_update()
 
     def _handle_telemetry(self, data):
-        speed_pct = float(data.get("speed", 0.0))
-        target_pct = int(data.get("target_speed", 0))
         mode = str(data.get("mode", "stopped"))
         running = bool(data.get("running", False))
-        speed_ms = pwm_to_ms(speed_pct)
-        target_ms = pwm_to_ms(target_pct)
-        level = speed_level_from_pwm(target_pct if target_pct > 0 else speed_pct)
 
         just_started = False
         stopped_now = False
         with self.state_lock:
             was_running = self.system_running
-            self.conveyor_speed = speed_pct
-            self.target_speed = target_pct
             self.system_mode = mode
             self.system_running = running
             if not running:
@@ -1030,9 +913,6 @@ class PiESP32Comm:
                 self._on_conveyor_stopped_unlocked()
             elif not was_running and running:
                 just_started = True
-            if level != "stopped":
-                self.speed_level = level
-            active_level = self.speed_level
 
         if just_started:
             # Physical START button pressed on the cabinet while an object is under the camera
@@ -1040,25 +920,13 @@ class PiESP32Comm:
         if stopped_now:
             self._emit_active_objects_update()
 
-        if (
-            mode != self._last_logged_mode
-            or target_pct != self._last_logged_target
-        ):
+        if mode != self._last_logged_mode:
             self._last_logged_mode = mode
-            self._last_logged_target = target_pct
-            print(
-                f"[CONVEYOR] Mode={mode} | Level={active_level.upper()} | "
-                f"Speed={speed_ms:.2f} m/s ({speed_pct:.1f}% PWM)"
-            )
+            print(f"[CONVEYOR] Mode={mode} | running={running}")
 
         if self.on_telemetry is not None:
             try:
                 self.on_telemetry({
-                    "speed_percent": speed_pct,
-                    "target_percent": target_pct,
-                    "speed_ms": speed_ms,
-                    "target_ms": target_ms,
-                    "level": active_level,
                     "mode": mode,
                     "running": running,
                     "virtual": self.virtual_mode,

@@ -80,25 +80,6 @@ PBKDF2_ITERATIONS = 120_000
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 SSE_PREAMBLE = (": stream-open " + ("." * 2048) + "\nretry: 1200\n\n").encode("ascii")
 
-# Three fixed conveyor speed levels (% PWM) and the m/s conversion factor
-SPEED_PRESETS = {
-    "slow": 30,
-    "medium": 60,
-    "fast": 90,
-}
-MAX_SPEED_AT_100_PWM_MS = 0.20
-
-
-def pwm_to_ms(pwm_percent):
-    return round((max(0.0, float(pwm_percent)) / 100.0) * MAX_SPEED_AT_100_PWM_MS, 3)
-
-
-def level_from_pwm(pwm_percent):
-    pct = float(pwm_percent)
-    if pct <= 0.5:
-        return "stopped"
-    return min(SPEED_PRESETS.items(), key=lambda kv: abs(pct - kv[1]))[0]
-
 
 def get_local_ip():
     """Get the LAN IP address of the Raspberry Pi for remote access."""
@@ -1065,12 +1046,6 @@ class SystemStateStore:
             "Cylinder": 0,
         }
         self._conveyor = {
-            "speed_percent": 0.0,
-            "target_percent": SPEED_PRESETS["medium"],
-            "speed_ms": 0.0,
-            "target_ms": pwm_to_ms(SPEED_PRESETS["medium"]),
-            "max_speed_ms": MAX_SPEED_AT_100_PWM_MS,
-            "level": "medium",
             "mode": "stopped",
             "running": False,
         }
@@ -1131,12 +1106,10 @@ class SystemStateStore:
                 "last_pushed_at": None,
             },
         }
-        self._speed_handler = None
         self._conveyor_handler = None
         self._detection_handler = None
         self._reset_handler = None
 
-        self._pending_bridge_speed_level = None
         self._pending_bridge_conveyor_running = None
         self._pending_bridge_detection_enabled = None
         self._pending_bridge_reset = False
@@ -1144,8 +1117,6 @@ class SystemStateStore:
         # Prevent state flicker when a control command was just sent but stale telemetry is still in flight
         self._cmd_running_until = 0.0
         self._cmd_running_target = None
-        self._cmd_speed_until = 0.0
-        self._cmd_speed_target = None
 
         # Drop duplicate unchanged periodic telemetry to save SSH tunnel bandwidth
         self._last_tel_sig = None
@@ -1319,10 +1290,6 @@ class SystemStateStore:
             self._vision["last_snapshot_at"] = overall["timestamp"]
             self._vision["last_snapshot_time"] = overall["time"]
 
-    def set_speed_handler(self, handler):
-        with self._lock:
-            self._speed_handler = handler
-
     def set_conveyor_handler(self, handler):
         with self._lock:
             self._conveyor_handler = handler
@@ -1334,44 +1301,6 @@ class SystemStateStore:
     def set_reset_handler(self, handler):
         with self._lock:
             self._reset_handler = handler
-
-    def request_conveyor_speed_level(self, level):
-        lvl = str(level).strip().lower()
-        if lvl not in SPEED_PRESETS:
-            return None
-
-        pwm_val = SPEED_PRESETS[lvl]
-        target_ms = pwm_to_ms(pwm_val)
-        mono_now = time.monotonic()
-
-        with self._lock:
-            handler = self._speed_handler
-            self._conveyor["level"] = lvl
-            self._conveyor["target_percent"] = pwm_val
-            self._conveyor["target_ms"] = target_ms
-            self._cmd_speed_until = mono_now + 0.9
-            self._cmd_speed_target = (lvl, pwm_val, target_ms)
-            self._last_tel_sig = None
-            is_running = bool(self._conveyor["running"])
-            if handler is None:
-                self._pending_bridge_speed_level = lvl
-            snapshot = self._build_snapshot_unlocked(bump_seq=True)
-
-        # Broadcast to the web UI immediately before waiting for the hardware callback
-        self._broadcast(snapshot)
-
-        ok = True
-        if handler is not None:
-            ok = bool(handler(lvl))
-
-        return {
-            "ok": ok,
-            "level": lvl,
-            "pwm_percent": pwm_val,
-            "speed_ms": target_ms,
-            "running": is_running,
-            "state": snapshot,
-        }
 
     def request_conveyor_running(self, running):
         """
@@ -1457,12 +1386,10 @@ class SystemStateStore:
     def pop_pending_bridge_commands(self):
         with self._lock:
             cmds = {
-                "pending_speed_level": self._pending_bridge_speed_level,
                 "pending_conveyor_running": self._pending_bridge_conveyor_running,
                 "pending_detection_enabled": self._pending_bridge_detection_enabled,
                 "pending_reset_counts": self._pending_bridge_reset,
             }
-            self._pending_bridge_speed_level = None
             self._pending_bridge_conveyor_running = None
             self._pending_bridge_detection_enabled = None
             self._pending_bridge_reset = False
@@ -1730,25 +1657,9 @@ class SystemStateStore:
     def record_telemetry(self, telemetry):
         now = float(telemetry.get("timestamp") or time.time())
         mono_now = time.monotonic()
-        speed_pct = max(0.0, min(100.0, round(float(telemetry.get("speed_percent", 0.0)), 1)))
-        target_pct = max(0, min(100, int(telemetry.get("target_percent", 0))))
         mode = str(telemetry.get("mode", "stopped"))
         running = bool(telemetry.get("running", False))
         is_virtual = bool(telemetry.get("virtual", self._esp32_virtual))
-
-        speed_ms = telemetry.get("speed_ms")
-        if speed_ms is None:
-            speed_ms = pwm_to_ms(speed_pct)
-        else:
-            speed_ms = round(float(speed_ms), 3)
-
-        target_ms = telemetry.get("target_ms")
-        if target_ms is None:
-            target_ms = pwm_to_ms(target_pct)
-        else:
-            target_ms = round(float(target_ms), 3)
-
-        lvl = telemetry.get("level") or level_from_pwm(target_pct if target_pct > 0 else speed_pct)
 
         snapshot = None
         with self._lock:
@@ -1768,32 +1679,10 @@ class SystemStateStore:
                     running = self._cmd_running_target
                     mode = "automatic" if running else "stopped"
 
-            if mono_now < self._cmd_speed_until and self._cmd_speed_target is not None:
-                exp_lvl, exp_pwm, exp_ms = self._cmd_speed_target
-                if target_pct == exp_pwm:
-                    self._cmd_speed_until = 0.0
-                else:
-                    lvl = exp_lvl
-                    target_pct = exp_pwm
-                    target_ms = exp_ms
-
-            self._conveyor["speed_percent"] = speed_pct
-            self._conveyor["target_percent"] = target_pct
-            self._conveyor["speed_ms"] = speed_ms
-            self._conveyor["target_ms"] = target_ms
-            if lvl in SPEED_PRESETS:
-                self._conveyor["level"] = lvl
             self._conveyor["mode"] = mode
             self._conveyor["running"] = running
 
-            tel_sig = (
-                speed_pct,
-                target_pct,
-                running,
-                mode,
-                self._conveyor["level"],
-                is_virtual,
-            )
+            tel_sig = (running, mode, is_virtual)
             changed = tel_sig != self._last_tel_sig
             if (
                 not was_connected
@@ -1935,10 +1824,6 @@ class SystemStateStore:
             "snapshot_storage": {
                 "count": snapshot_manager.count(),
                 "max": snapshot_manager.max_files,
-            },
-            "presets": {
-                k: {"pwm_percent": v, "speed_ms": pwm_to_ms(v)}
-                for k, v in SPEED_PRESETS.items()
             },
             "cylinders": {
                 key: dict(val) for key, val in self._cylinders.items()
@@ -2208,22 +2093,6 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
                 "state": snapshot,
             }, HTTPStatus.OK
 
-        if action_name == "speed":
-            req_level = payload.get("level")
-            if not req_level and "speed" in payload:
-                try:
-                    req_level = level_from_pwm(float(payload["speed"]))
-                except (ValueError, TypeError):
-                    req_level = None
-
-            result = state_store.request_conveyor_speed_level(req_level or "")
-            if result is None:
-                return (
-                    {"ok": False, "error": "Invalid speed level (choose slow, medium or fast)"},
-                    HTTPStatus.BAD_REQUEST,
-                )
-            return result, HTTPStatus.OK
-
         if action_name == "conveyor":
             sub_action = str(payload.get("action") or "").strip().lower()
             if "running" in payload and isinstance(payload["running"], bool):
@@ -2335,7 +2204,6 @@ class DashboardHTTPRequestHandler(BaseHTTPRequestHandler):
         # 3. Control functions (LOGIN REQUIRED)
         route_to_action = {
             "/api/reset": "reset",
-            "/api/speed": "speed",
             "/api/conveyor": "conveyor",
             "/api/detection": "detection",
         }
@@ -2745,11 +2613,6 @@ def _post_internal_event(base_url, event_type, data, callbacks, timeout_sec=2.0)
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 reply = json.loads(resp.read().decode("utf-8"))
 
-                pending_lvl = reply.get("pending_speed_level")
-                speed_fn = callbacks.get("speed")
-                if pending_lvl and speed_fn is not None:
-                    speed_fn(pending_lvl)
-
                 pending_run = reply.get("pending_conveyor_running")
                 conveyor_fn = callbacks.get("conveyor")
                 if pending_run is not None and conveyor_fn is not None:
@@ -2786,7 +2649,6 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
     except OSError:
         bridge_url = f"http://127.0.0.1:{port}"
         callbacks = {
-            "speed": None,
             "conveyor": None,
             "detection": None,
             "reset": None,
@@ -2846,9 +2708,6 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
                 {"connected": connected, "virtual": virtual},
             )
 
-        def set_speed_bridge(fn):
-            callbacks["speed"] = fn
-
         def set_conveyor_bridge(fn):
             callbacks["conveyor"] = fn
 
@@ -2867,7 +2726,6 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
             "on_telemetry": on_telemetry_bridge,
             "on_detection": on_detection_bridge,
             "set_esp32_connected": set_connected_bridge,
-            "set_speed_handler": set_speed_bridge,
             "set_conveyor_handler": set_conveyor_bridge,
             "set_detection_handler": set_detection_bridge,
             "set_reset_handler": set_reset_bridge,
@@ -2895,7 +2753,6 @@ def start_background_web_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
         "on_telemetry": state_store.record_telemetry,
         "on_detection": state_store.record_detection,
         "set_esp32_connected": state_store.set_esp32_connected,
-        "set_speed_handler": state_store.set_speed_handler,
         "set_conveyor_handler": state_store.set_conveyor_handler,
         "set_detection_handler": state_store.set_detection_handler,
         "set_reset_handler": state_store.set_reset_handler,
@@ -2942,25 +2799,12 @@ def _run_demo_simulation(stop_event):
         (2, "Cylinder", 2),
     ]
     demo_state = {
-        "current_pwm": float(SPEED_PRESETS["medium"]),
-        "configured_pwm": SPEED_PRESETS["medium"],
-        "level": "medium",
         "running": True,
         "detection_enabled": True,
     }
     demo_lock = threading.Lock()
     demo_wake = threading.Event()
     active_item = None
-
-    def handle_demo_speed(lvl):
-        lvl_clean = str(lvl).strip().lower()
-        if lvl_clean not in SPEED_PRESETS:
-            return False
-        with demo_lock:
-            demo_state["level"] = lvl_clean
-            demo_state["configured_pwm"] = SPEED_PRESETS[lvl_clean]
-        demo_wake.set()
-        return True
 
     def handle_demo_conveyor(running):
         with demo_lock:
@@ -2974,7 +2818,6 @@ def _run_demo_simulation(stop_event):
         demo_wake.set()
         return True
 
-    state_store.set_speed_handler(handle_demo_speed)
     state_store.set_conveyor_handler(handle_demo_conveyor)
     state_store.set_detection_handler(handle_demo_detection)
     state_store.set_esp32_connected(True, virtual=True)
@@ -2984,25 +2827,8 @@ def _run_demo_simulation(stop_event):
         with demo_lock:
             running = demo_state["running"]
             det_enabled = demo_state["detection_enabled"]
-            configured_pwm = int(demo_state["configured_pwm"])
-            effective_target = float(configured_pwm) if running else 0.0
-            cur = demo_state["current_pwm"]
-            lvl = demo_state["level"]
-
-            if abs(effective_target - cur) <= 4.0:
-                cur = effective_target
-            elif cur < effective_target:
-                cur += 4.0
-            else:
-                cur -= 4.0
-            demo_state["current_pwm"] = round(cur, 1)
 
         state_store.record_telemetry({
-            "speed_percent": cur,
-            "target_percent": configured_pwm,
-            "speed_ms": pwm_to_ms(cur),
-            "target_ms": pwm_to_ms(configured_pwm),
-            "level": lvl,
             "mode": "automatic" if running else "stopped",
             "running": running,
             "virtual": True,
@@ -3146,7 +2972,6 @@ def main():
             on_detection=state_store.record_detection,
             on_connection_change=state_store.set_esp32_connected,
         )
-        state_store.set_speed_handler(esp32_comm.send_speed)
         state_store.set_conveyor_handler(esp32_comm.send_running_state)
         state_store.set_detection_handler(esp32_comm.set_detection_enabled)
         state_store.set_reset_handler(esp32_comm.reset_pushed_counts)

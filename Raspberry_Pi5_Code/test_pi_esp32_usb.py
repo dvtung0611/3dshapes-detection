@@ -12,7 +12,6 @@ esp32 = PiESP32Comm(
     on_detection=on_detection_fn,
     on_connection_change=web_ctx["set_esp32_connected"],
 )
-web_ctx["set_speed_handler"](esp32.send_speed)
 web_ctx["set_conveyor_handler"](esp32.send_running_state)
 web_ctx["set_detection_handler"](esp32.set_detection_enabled)
 web_ctx["set_reset_handler"](esp32.reset_pushed_counts)
@@ -79,9 +78,6 @@ try:
         print("0: Cuboid   (Cylinder 3, count = 2)")
         print("1: Cube     (Cylinder 1, count = 0, push at Sensor 1)")
         print("2: Cylinder (Cylinder 2, count = 1)")
-        print("s: Slow     (30% PWM ~ 0.06 m/s)")
-        print("m: Medium   (60% PWM ~ 0.12 m/s)")
-        print("f: Fast     (90% PWM ~ 0.18 m/s)")
         print("r: Run conveyor")
         print("p: Stop conveyor")
         print("d: Toggle detection (enable/pause)")
@@ -93,12 +89,6 @@ try:
             break
         elif choice in ("0", "1", "2"):
             send_detected_object(int(choice))
-        elif choice == "s":
-            esp32.send_speed_level("slow")
-        elif choice == "m":
-            esp32.send_speed_level("medium")
-        elif choice == "f":
-            esp32.send_speed_level("fast")
         elif choice == "r":
             esp32.send_running_state(True)
         elif choice == "p":

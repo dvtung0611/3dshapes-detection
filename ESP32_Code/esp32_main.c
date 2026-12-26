@@ -16,7 +16,6 @@
 #include "esp_timer.h"
 #include "driver/gpio.h"
 #include "driver/uart.h"
-#include "driver/mcpwm_prelude.h"
 
 #include "cJSON.h"
 #include "tinyusb.h"
@@ -121,32 +120,19 @@ static const TickType_t position_delay     = pdMS_TO_TICKS(1500); /* Sensor 2 ->
 static const TickType_t position_delay_3   = pdMS_TO_TICKS(1500); /* Sensor 3 -> Cylinder 3 */
 
 /* Minimum physical transit time between stations (plausibility check for sensor
- * edges). Measured at FAST: S1->S2 ~2.5-3.1 s, S2->S3 ~4.4 s, S1->S3 ~6.9-7.6 s;
- * even at 100% PWM the minimums are ~2.2 s, ~4.0 s and ~6.2 s. Thresholds sit
- * well below those minimums, so a real pass always passes the check. */
+ * edges). Measured at the fixed Standard speed: S1->S2 ~2.5-3.1 s,
+ * S2->S3 ~4.4 s, S1->S3 ~6.9-7.6 s; the minimums are ~2.2 s, ~4.0 s and
+ * ~6.2 s. Thresholds sit well below those minimums, so a real pass always
+ * passes the check. */
 static const TickType_t min_transit_s1_to_s2 = pdMS_TO_TICKS(2000);
 static const TickType_t min_transit_s2_to_s3 = pdMS_TO_TICKS(2500);
 static const TickType_t min_transit_s1_to_s3 = pdMS_TO_TICKS(4500);
 
-/* Conveyor Motor PWM Configuration (20 kHz on GPIO 47)
- * 3 Speed Presets:
- *   - Slow   : 30% PWM
- *   - Medium : 60% PWM (default)
- *   - Fast   : 90% PWM
- */
-#define MOTOR_PWM_GPIO                  GPIO_NUM_47
-#define MOTOR_PWM_FREQUENCY_HZ          20000
-#define MOTOR_PWM_TIMER_RESOLUTION_HZ   40000000
-#define MOTOR_PWM_TIMER_PERIOD_TICKS    (MOTOR_PWM_TIMER_RESOLUTION_HZ / MOTOR_PWM_FREQUENCY_HZ)
-#define MOTOR_PWM_DUTY_MAX              (MOTOR_PWM_TIMER_PERIOD_TICKS / 2)
-#define SPEED_SLOW_PERCENT              30
-#define SPEED_MEDIUM_PERCENT            60
-#define SPEED_FAST_PERCENT              90
-#define SPEED_LIMIT_PERCENT             100
-#define DEFAULT_RUN_SPEED_PERCENT       SPEED_MEDIUM_PERCENT
-#define SPEED_STEP_PERCENT              1
-#define STOP_PWM_STEP_PERCENT           5
-#define STEP_TIME_MS                    100
+/* Conveyor motor output (GPIO 47 -> opto/MOSFET module U5).
+ * Speed control is REMOVED: the belt runs at one fixed "Standard" speed.
+ * The output is held HIGH while the system runs and LOW while it is stopped,
+ * so the switching stage never chops (no PWM, no opto bandwidth limit). */
+#define MOTOR_OUTPUT_GPIO               GPIO_NUM_47
 
 /* Bridge UART (CH343 USB-UART on the board's USB port) -> protocol link to Raspberry Pi.
  * Console output is disabled (CONFIG_ESP_CONSOLE_NONE) so JSON lines are never interleaved. */
@@ -221,26 +207,17 @@ static QueueHandle_t usb_rx_queue = NULL;
 static QueueHandle_t usb_tx_queue = NULL;
 static QueueHandle_t sensor_event_queue = NULL;
 static SemaphoreHandle_t actuator_queues_mutex = NULL;
-static SemaphoreHandle_t motor_pwm_mutex = NULL;
+static SemaphoreHandle_t conveyor_mutex = NULL;
 static SemaphoreHandle_t system_ctrl_mutex = NULL;
 static EventGroupHandle_t system_event_group = NULL;
-static TaskHandle_t motor_pwm_ramp_task_handle = NULL;
 
 /* USB RX temporary buffer */
 static uint8_t usb_rx_buffer[USB_RX_BUFFER_SIZE];
 static volatile bool bridge_uart_ready = false;
 
-/* Conveyor & Motor PWM state */
+/* Conveyor run state */
 static volatile bool system_running = false;
 static volatile bool control_tasks_ready = false;
-static volatile bool motor_pwm_ramp_enabled = false;
-static uint32_t motor_pwm_current_duty = 0;
-static uint32_t motor_pwm_target_percent = 0;
-static uint32_t configured_speed_percent = DEFAULT_RUN_SPEED_PERCENT;
-
-static mcpwm_timer_handle_t motor_pwm_timer = NULL;
-static mcpwm_cmpr_handle_t motor_pwm_comparator = NULL;
-static mcpwm_gen_handle_t motor_pwm_generator = NULL;
 
 /* Tracked object list (FIFO, oldest first) & per-sensor cursors */
 static object_node_t object_pool[MAX_TRACKED_OBJECTS];
@@ -261,7 +238,7 @@ static void usb_send_ack_line(const char *line);
 static void usb_send_cylinder_feedback(uint32_t cylinder_number, const char *class_id, int32_t object_id);
 static void usb_send_cylinder_miss(const char *class_id, int32_t object_id, uint32_t missed_cylinder);
 static void usb_send_object_progress(int32_t object_id, const char *class_id, int8_t count, uint32_t sensor_number);
-static void usb_send_speed_telemetry(void);
+static void usb_send_conveyor_telemetry(void);
 static void system_start_runtime(void);
 static void system_stop_runtime(void);
 
@@ -308,7 +285,7 @@ static const char *shape_name_for_class_id(const char *class_id)
 
 
 /* =========================================================================
- * 4. ACTUATORS & CONVEYOR MOTOR PWM
+ * 4. ACTUATORS & CONVEYOR OUTPUT
  * ========================================================================= */
 
 static void positions_all_off(void)
@@ -318,35 +295,19 @@ static void positions_all_off(void)
     }
 }
 
-static void motor_pwm_set_duty(uint32_t duty)
+static void conveyor_output_set(bool on)
 {
-    if (duty > MOTOR_PWM_DUTY_MAX) {
-        duty = MOTOR_PWM_DUTY_MAX;
-    }
-
-    if (duty == 0 || duty == MOTOR_PWM_DUTY_MAX) {
-        ESP_ERROR_CHECK(mcpwm_generator_set_force_level(
-            motor_pwm_generator, duty == 0 ? 0 : 1, true));
-        return;
-    }
-
-    const uint32_t compare_ticks = MOTOR_PWM_DUTY_MAX - duty;
-    ESP_ERROR_CHECK(mcpwm_comparator_set_compare_value(
-        motor_pwm_comparator, compare_ticks));
-    ESP_ERROR_CHECK(mcpwm_generator_set_force_level(
-        motor_pwm_generator, -1, true));
+    ESP_ERROR_CHECK(gpio_set_level(MOTOR_OUTPUT_GPIO, on ? 1 : 0));
 }
 
 static void actuators_all_off(void)
 {
-    if (motor_pwm_mutex != NULL) {
-        xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
+    if (conveyor_mutex != NULL) {
+        xSemaphoreTake(conveyor_mutex, portMAX_DELAY);
     }
-    motor_pwm_ramp_enabled = false;
-    motor_pwm_set_duty(0);
-    motor_pwm_current_duty = 0;
-    if (motor_pwm_mutex != NULL) {
-        xSemaphoreGive(motor_pwm_mutex);
+    conveyor_output_set(false);
+    if (conveyor_mutex != NULL) {
+        xSemaphoreGive(conveyor_mutex);
     }
 
     positions_all_off();
@@ -367,59 +328,15 @@ static void actuators_init(void)
     };
     ESP_ERROR_CHECK(gpio_config(&position_gpio_config));
 
-    const mcpwm_timer_config_t motor_timer_config = {
-        .group_id = 0,
-        .clk_src = MCPWM_TIMER_CLK_SRC_DEFAULT,
-        .resolution_hz = MOTOR_PWM_TIMER_RESOLUTION_HZ,
-        .count_mode = MCPWM_TIMER_COUNT_MODE_UP_DOWN,
-        .period_ticks = MOTOR_PWM_TIMER_PERIOD_TICKS,
+    const gpio_config_t motor_gpio_config = {
+        .pin_bit_mask = (1ULL << MOTOR_OUTPUT_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
     };
-    ESP_ERROR_CHECK(mcpwm_new_timer(&motor_timer_config, &motor_pwm_timer));
+    ESP_ERROR_CHECK(gpio_config(&motor_gpio_config));
 
-    const mcpwm_operator_config_t motor_operator_config = {
-        .group_id = 0,
-    };
-    mcpwm_oper_handle_t motor_operator = NULL;
-    ESP_ERROR_CHECK(mcpwm_new_operator(&motor_operator_config, &motor_operator));
-    ESP_ERROR_CHECK(mcpwm_operator_connect_timer(motor_operator, motor_pwm_timer));
-
-    const mcpwm_comparator_config_t motor_comparator_config = {
-        .flags.update_cmp_on_tez = true,
-    };
-    ESP_ERROR_CHECK(mcpwm_new_comparator(
-        motor_operator, &motor_comparator_config, &motor_pwm_comparator));
-    ESP_ERROR_CHECK(mcpwm_comparator_set_compare_value(
-        motor_pwm_comparator, MOTOR_PWM_DUTY_MAX / 2));
-
-    const mcpwm_generator_config_t motor_generator_config = {
-        .gen_gpio_num = MOTOR_PWM_GPIO,
-    };
-    ESP_ERROR_CHECK(mcpwm_new_generator(
-        motor_operator, &motor_generator_config, &motor_pwm_generator));
-    ESP_ERROR_CHECK(mcpwm_generator_set_action_on_timer_event(
-        motor_pwm_generator,
-        MCPWM_GEN_TIMER_EVENT_ACTION(
-            MCPWM_TIMER_DIRECTION_UP,
-            MCPWM_TIMER_EVENT_EMPTY,
-            MCPWM_GEN_ACTION_LOW)));
-    ESP_ERROR_CHECK(mcpwm_generator_set_action_on_compare_event(
-        motor_pwm_generator,
-        MCPWM_GEN_COMPARE_EVENT_ACTION(
-            MCPWM_TIMER_DIRECTION_UP,
-            motor_pwm_comparator,
-            MCPWM_GEN_ACTION_HIGH)));
-    ESP_ERROR_CHECK(mcpwm_generator_set_action_on_compare_event(
-        motor_pwm_generator,
-        MCPWM_GEN_COMPARE_EVENT_ACTION(
-            MCPWM_TIMER_DIRECTION_DOWN,
-            motor_pwm_comparator,
-            MCPWM_GEN_ACTION_LOW)));
-    ESP_ERROR_CHECK(mcpwm_generator_set_force_level(
-        motor_pwm_generator, 0, true));
-
-    ESP_ERROR_CHECK(mcpwm_timer_enable(motor_pwm_timer));
-    ESP_ERROR_CHECK(mcpwm_timer_start_stop(
-        motor_pwm_timer, MCPWM_TIMER_START_NO_STOP));
     actuators_all_off();
 }
 
@@ -434,85 +351,23 @@ static void apply_position(int position)
         (int)position_gpios[position - 1]);
 }
 
-static void motor_pwm_ramp_task(void *arg)
-{
-    (void)arg;
-    uint32_t run_step_duty = (MOTOR_PWM_DUTY_MAX * SPEED_STEP_PERCENT + 99) / 100;
-    uint32_t stop_step_duty = (MOTOR_PWM_DUTY_MAX * STOP_PWM_STEP_PERCENT + 99) / 100;
-    const TickType_t step_interval = pdMS_TO_TICKS(STEP_TIME_MS);
-    if (run_step_duty == 0) {
-        run_step_duty = 1;
-    }
-    if (stop_step_duty == 0) {
-        stop_step_duty = 1;
-    }
-
-    while (true) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-
-        while (true) {
-            xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
-            if (!motor_pwm_ramp_enabled) {
-                xSemaphoreGive(motor_pwm_mutex);
-                break;
-            }
-
-            const bool is_running = system_running;
-            const uint32_t target_pct = is_running ? motor_pwm_target_percent : 0;
-            const uint32_t target_duty = (MOTOR_PWM_DUTY_MAX * target_pct) / 100;
-            const uint32_t step_duty = is_running ? run_step_duty : stop_step_duty;
-            uint32_t duty = motor_pwm_current_duty;
-
-            if (duty < target_duty) {
-                duty = (target_duty - duty > step_duty) ? (duty + step_duty) : target_duty;
-            } else if (duty > target_duty) {
-                duty = (duty - target_duty > step_duty) ? (duty - step_duty) : target_duty;
-            } else {
-                motor_pwm_ramp_enabled = false;
-                xSemaphoreGive(motor_pwm_mutex);
-                usb_send_speed_telemetry();
-                ESP_LOGI(TAG, "Conveyor PWM reached target=%" PRIu32 "%%", target_pct);
-                break;
-            }
-
-            motor_pwm_set_duty(duty);
-            motor_pwm_current_duty = duty;
-            xSemaphoreGive(motor_pwm_mutex);
-
-            ulTaskNotifyTake(pdTRUE, step_interval);
-        }
-    }
-}
-
-/* Periodically reports conveyor speed (%) to Raspberry Pi over USB */
+/* Reports conveyor run state to the Raspberry Pi over USB */
 static void conveyor_telemetry_task(void *arg)
 {
     (void)arg;
     const TickType_t poll_interval = pdMS_TO_TICKS(250);
     TickType_t last_wake_time = xTaskGetTickCount();
-    uint32_t last_sent_duty = UINT32_MAX;
-    uint32_t last_sent_target = UINT32_MAX;
-    bool last_sent_running = false;
+    bool last_sent_running = !system_running;
     uint32_t ticks_since_send = 4;
 
     while (true) {
         vTaskDelayUntil(&last_wake_time, poll_interval);
 
-        xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
-        const uint32_t current_duty = motor_pwm_current_duty;
-        const uint32_t target_pct =
-            system_running ? motor_pwm_target_percent : configured_speed_percent;
         const bool running = system_running;
-        xSemaphoreGive(motor_pwm_mutex);
 
         ticks_since_send++;
-        if (current_duty != last_sent_duty ||
-            target_pct != last_sent_target ||
-            running != last_sent_running ||
-            ticks_since_send >= 4) {
-            usb_send_speed_telemetry();
-            last_sent_duty = current_duty;
-            last_sent_target = target_pct;
+        if (running != last_sent_running || ticks_since_send >= 4) {
+            usb_send_conveyor_telemetry();
             last_sent_running = running;
             ticks_since_send = 0;
         }
@@ -1045,11 +900,10 @@ static void system_start_runtime(void)
         xQueueReset(sensor_event_queue);
     }
 
-    xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
+    xSemaphoreTake(conveyor_mutex, portMAX_DELAY);
     system_running = true;
-    motor_pwm_target_percent = configured_speed_percent;
-    motor_pwm_ramp_enabled = true;
-    xSemaphoreGive(motor_pwm_mutex);
+    conveyor_output_set(true);
+    xSemaphoreGive(conveyor_mutex);
 
     /* Edges are ignored while the conveyor is stopped, so re-seed the beam state
      * from the current levels: a beam that is HIGH now is ready to count its next
@@ -1061,19 +915,15 @@ static void system_start_runtime(void)
             : 0;
     }
 
-    if (motor_pwm_ramp_task_handle != NULL) {
-        xTaskNotifyGive(motor_pwm_ramp_task_handle);
-    }
-
-    ESP_LOGI(TAG, "System STARTED (target speed=%" PRIu32 "%%)", configured_speed_percent);
-    usb_send_speed_telemetry();
+    ESP_LOGI(TAG, "System STARTED (fixed Standard speed)");
+    usb_send_conveyor_telemetry();
     xSemaphoreGive(system_ctrl_mutex);
 }
 
 static void system_stop_runtime(void)
 {
     xSemaphoreTake(system_ctrl_mutex, portMAX_DELAY);
-    if (!system_running && motor_pwm_current_duty == 0) {
+    if (!system_running) {
         xSemaphoreGive(system_ctrl_mutex);
         return;
     }
@@ -1082,10 +932,9 @@ static void system_stop_runtime(void)
     system_running = false;
     xSemaphoreGive(actuator_queues_mutex);
 
-    xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
-    motor_pwm_target_percent = 0;
-    motor_pwm_ramp_enabled = (motor_pwm_current_duty > 0);
-    xSemaphoreGive(motor_pwm_mutex);
+    xSemaphoreTake(conveyor_mutex, portMAX_DELAY);
+    conveyor_output_set(false);
+    xSemaphoreGive(conveyor_mutex);
 
     if (sensor_event_queue != NULL) {
         xQueueReset(sensor_event_queue);
@@ -1101,13 +950,8 @@ static void system_stop_runtime(void)
     }
     positions_all_off();
 
-    /* Delegate smooth PWM ramp-down to motor_pwm_ramp_task so USB RX & buttons never block */
-    if (motor_pwm_ramp_task_handle != NULL) {
-        xTaskNotifyGive(motor_pwm_ramp_task_handle);
-    }
-
-    ESP_LOGI(TAG, "System STOPPED (ramping PWM down asynchronously)");
-    usb_send_speed_telemetry();
+    ESP_LOGI(TAG, "System STOPPED (conveyor output OFF)");
+    usb_send_conveyor_telemetry();
     xSemaphoreGive(system_ctrl_mutex);
 }
 
@@ -1193,17 +1037,16 @@ static void system_buttons_init(void)
  *
  * Supported JSON commands from Pi -> ESP32:
  *   1) {"event":"new_object","class_id":"0","id":5}  (0=Cuboid->Cyl3, 1=Cube->Cyl1, 2=Cylinder->Cyl2)
- *   2) {"event":"set_speed","speed":75}              (Set conveyor PWM speed 0..100%)
- *   3) {"event":"set_state","running":true}          (Optional remote Start/Stop via USB)
- *   4) {"event":"get_status"}                        (Immediate telemetry sync)
- *   5) {"event":"reset_batch"}                       (Clear tracked objects & all sensor cursors)
+ *   2) {"event":"set_state","running":true}          (Remote Start/Stop via USB)
+ *   3) {"event":"get_status"}                        (Immediate telemetry sync)
+ *   4) {"event":"reset_batch"}                       (Clear tracked objects & all sensor cursors)
  *
  * Feedback sent from ESP32 -> Pi:
  *   - ACK:<received_json>
  *   - xilanh1:y, xilanh2:n, xilanh3:n, class_id:0, id:5
  *   - xilanh1:n, xilanh2:n, xilanh3:n, class_id:0, id:5, miss:y, miss_cylinder:1
  *   - {"event":"object_progress","id":5,"class_id":"0","count":1,"sensor":1}
- *   - {"event":"telemetry","speed":60.0,"target_speed":60,"mode":"automatic","running":true}
+ *   - {"event":"telemetry","mode":"automatic","running":true}
  * ========================================================================= */
 
 static int32_t parse_object_id(const cJSON *root)
@@ -1305,57 +1148,7 @@ static void process_usb_command(const char *payload)
         return;
     }
 
-    /* Command 2: Adjust conveyor speed (Slow=30%, Medium=60%, Fast=90%) via USB */
-    if (strcmp(event_item->valuestring, "set_speed") == 0) {
-        const cJSON *level_item = cJSON_GetObjectItemCaseSensitive(root, "level");
-        const cJSON *speed_item = cJSON_GetObjectItemCaseSensitive(root, "speed");
-        long requested = -1;
-
-        if (cJSON_IsString(level_item) && level_item->valuestring != NULL) {
-            if (strcmp(level_item->valuestring, "slow") == 0) {
-                requested = SPEED_SLOW_PERCENT;
-            } else if (strcmp(level_item->valuestring, "medium") == 0) {
-                requested = SPEED_MEDIUM_PERCENT;
-            } else if (strcmp(level_item->valuestring, "fast") == 0) {
-                requested = SPEED_FAST_PERCENT;
-            }
-        }
-        if (requested < 0) {
-            if (cJSON_IsNumber(speed_item)) {
-                requested = (long)(speed_item->valuedouble + 0.5);
-            } else if (cJSON_IsString(speed_item) && speed_item->valuestring != NULL) {
-                requested = strtol(speed_item->valuestring, NULL, 10);
-            }
-        }
-
-        if (requested < 0 || requested > SPEED_LIMIT_PERCENT) {
-            ESP_LOGW(TAG, "Invalid speed value (expected 0..%d)", SPEED_LIMIT_PERCENT);
-            cJSON_Delete(root);
-            return;
-        }
-
-        bool notify_ramp = false;
-        xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
-        configured_speed_percent = (uint32_t)requested;
-        if (system_running) {
-            motor_pwm_target_percent = configured_speed_percent;
-            motor_pwm_ramp_enabled = true;
-            notify_ramp = true;
-        }
-        xSemaphoreGive(motor_pwm_mutex);
-
-        if (notify_ramp && motor_pwm_ramp_task_handle != NULL) {
-            xTaskNotifyGive(motor_pwm_ramp_task_handle);
-        }
-
-        ESP_LOGI(TAG, "Conveyor target speed set via USB to %" PRIu32 "%%",
-            configured_speed_percent);
-        usb_send_speed_telemetry();
-        cJSON_Delete(root);
-        return;
-    }
-
-    /* Command 3: Start / Stop conveyor via USB */
+    /* Command 2: Start / Stop conveyor via USB */
     if (strcmp(event_item->valuestring, "set_state") == 0) {
         const cJSON *run_item = cJSON_GetObjectItemCaseSensitive(root, "running");
         if (cJSON_IsBool(run_item)) {
@@ -1369,14 +1162,14 @@ static void process_usb_command(const char *payload)
         return;
     }
 
-    /* Command 4: Immediate telemetry sync when Pi connects / hot-plugs over USB */
+    /* Command 3: Immediate telemetry sync when Pi connects / hot-plugs over USB */
     if (strcmp(event_item->valuestring, "get_status") == 0) {
-        usb_send_speed_telemetry();
+        usb_send_conveyor_telemetry();
         cJSON_Delete(root);
         return;
     }
 
-    /* Command 5: New batch - clear the tracked object list and reset all sensor cursors */
+    /* Command 4: New batch - clear the tracked object list and reset all sensor cursors */
     if (strcmp(event_item->valuestring, "reset_batch") == 0) {
         xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
         object_list_reset();
@@ -1584,32 +1377,16 @@ static void usb_send_object_progress(int32_t object_id, const char *class_id, in
     }
 }
 
-static void usb_send_speed_telemetry(void)
+static void usb_send_conveyor_telemetry(void)
 {
-    if (motor_pwm_mutex == NULL) {
-        return;
-    }
-
-    xSemaphoreTake(motor_pwm_mutex, portMAX_DELAY);
-    const uint32_t current_duty = motor_pwm_current_duty;
-    const uint32_t target_pct = system_running
-        ? motor_pwm_target_percent
-        : configured_speed_percent;
     const bool running = system_running;
-    xSemaphoreGive(motor_pwm_mutex);
-
-    const float speed_pct =
-        ((float)current_duty * 100.0f) / (float)MOTOR_PWM_DUTY_MAX;
     const char *mode_name = running ? "automatic" : "stopped";
 
     char line[USB_LINE_BUFFER_SIZE];
     int written = snprintf(
         line,
         sizeof(line),
-        "{\"event\":\"telemetry\",\"speed\":%.1f,\"target_speed\":%" PRIu32
-        ",\"mode\":\"%s\",\"running\":%s}",
-        speed_pct,
-        target_pct,
+        "{\"event\":\"telemetry\",\"mode\":\"%s\",\"running\":%s}",
         mode_name,
         running ? "true" : "false");
     if (written > 0 && (size_t)written < sizeof(line)) {
@@ -1701,10 +1478,10 @@ static void control_tasks_start(void)
 {
     sensor_event_queue = xQueueCreate(SENSOR_EVENT_QUEUE_LENGTH, sizeof(uint32_t));
     actuator_queues_mutex = xSemaphoreCreateMutex();
-    motor_pwm_mutex = xSemaphoreCreateMutex();
+    conveyor_mutex = xSemaphoreCreateMutex();
     if (sensor_event_queue == NULL ||
         actuator_queues_mutex == NULL ||
-        motor_pwm_mutex == NULL) {
+        conveyor_mutex == NULL) {
         ESP_LOGE(TAG, "Could not create control queues/mutexes");
         abort();
     }
@@ -1712,18 +1489,6 @@ static void control_tasks_start(void)
     xSemaphoreTake(actuator_queues_mutex, portMAX_DELAY);
     object_list_reset();
     xSemaphoreGive(actuator_queues_mutex);
-
-    if (xTaskCreatePinnedToCore(
-            motor_pwm_ramp_task,
-            "motor_pwm_ramp",
-            ACTUATOR_TASK_STACK_SIZE,
-            NULL,
-            5,
-            &motor_pwm_ramp_task_handle,
-            1) != pdPASS) {
-        ESP_LOGE(TAG, "Could not create motor PWM ramp task");
-        abort();
-    }
 
     if (xTaskCreatePinnedToCore(
             conveyor_telemetry_task,

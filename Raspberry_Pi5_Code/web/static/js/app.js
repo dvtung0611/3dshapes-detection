@@ -5,7 +5,6 @@
 (function () {
     "use strict";
 
-    const GAUGE_ARC_LENGTH = 298.45;
     const SHAPES = ["Cuboid", "Cube", "Cylinder"];
 
     const SHAPE_LABEL = {
@@ -14,24 +13,11 @@
         Cylinder: "Cylinder",
     };
 
-    const LEVEL_LABEL = {
-        slow: "Smooth",
-        medium: "Standard",
-        fast: "Fast",
-    };
-
     const SHAPE_TO_CYLINDER = {
         Cuboid: 3,
         Cube: 1,
         Cylinder: 2,
     };
-
-    const DEMO_SPEED_PRESETS = {
-        slow: 30,
-        medium: 60,
-        fast: 90,
-    };
-    const DEMO_MAX_SPEED_MS = 0.20;
 
     const OFFICIAL_PI_DOMAIN = "https://3dshapes-detection.online";
     const STORAGE_API_KEY = "pi_dashboard_api_base";
@@ -189,7 +175,7 @@
         liveClock: document.getElementById("live-clock"),
         heroHeadline: document.getElementById("hero-headline"),
         heroSummary: document.getElementById("hero-summary"),
-        heroSpeedMetric: document.getElementById("hero-speed-metric"),
+        beltMetric: document.getElementById("hero-belt-metric"),
         detectText: document.getElementById("detect-conn-text"),
         aiPerfMetric: document.getElementById("ai-perf-metric"),
         inTransitMetric: document.getElementById("in-transit-metric"),
@@ -215,8 +201,6 @@
         tileConveyor: document.getElementById("tile-conveyor"),
         btnConveyorToggle: document.getElementById("btn-conveyor-toggle"),
         conveyorStatusText: document.getElementById("conveyor-status-text"),
-        btnConveyorStart: document.getElementById("btn-conveyor-start"),
-        btnConveyorStop: document.getElementById("btn-conveyor-stop"),
 
         tileDetection: document.getElementById("tile-detection"),
         btnDetectionToggle: document.getElementById("btn-detection-toggle"),
@@ -224,24 +208,10 @@
         btnDetectionStart: document.getElementById("btn-detection-start"),
         btnDetectionStop: document.getElementById("btn-detection-stop"),
 
-        // Breeze Speedometer
-        gaugeArc: document.getElementById("gauge-arc"),
-        gaugeMaxLabel: document.getElementById("gauge-max-label"),
-        speedValue: document.getElementById("speed-value"),
-        speedPwmTag: document.getElementById("speed-pwm-tag"),
-        speedStateLabel: document.getElementById("speed-state-label"),
+        // Conveyor status (single fixed speed)
+        conveyorStateValue: document.getElementById("conveyor-state-value"),
+        conveyorStateLabel: document.getElementById("conveyor-state-label"),
         beltStripes: document.getElementById("belt-stripes"),
-
-        presetBtns: {
-            slow: document.getElementById("preset-slow"),
-            medium: document.getElementById("preset-medium"),
-            fast: document.getElementById("preset-fast"),
-        },
-        presetMsLabels: {
-            slow: document.getElementById("preset-slow-ms"),
-            medium: document.getElementById("preset-medium-ms"),
-            fast: document.getElementById("preset-fast-ms"),
-        },
 
         // Harvest Trays
         countTotal: document.getElementById("count-total"),
@@ -472,8 +442,6 @@
         runningVal: false,
         detectionUntil: 0,
         detectionVal: true,
-        levelUntil: 0,
-        levelVal: "medium",
     };
 
     // WebSocket / SSE / Polling transport state
@@ -494,9 +462,6 @@
         counts: { Cube: 0, Cuboid: 0, Cylinder: 0 },
         detectedByShape: { Cube: 0, Cuboid: 0, Cylinder: 0 },
         cylCounts: { 1: 0, 2: 0, 3: 0 },
-        currentPwm: DEMO_SPEED_PRESETS.medium,
-        configuredPwm: DEMO_SPEED_PRESETS.medium,
-        level: "medium",
         running: true,
         detectionEnabled: true,
         vision: {
@@ -530,10 +495,6 @@
         recentEvents: [],
         tick: 0,
     };
-
-    function pwmToMs(pwmPct) {
-        return Math.round((Math.max(0, Number(pwmPct)) / 100) * DEMO_MAX_SPEED_MS * 1000) / 1000;
-    }
 
     function showToast(message, isError) {
         if (!els.toast) return;
@@ -1128,14 +1089,6 @@
         }, 1200);
     }
 
-    function setActivePresetButton(level) {
-        ["slow", "medium", "fast"].forEach((key) => {
-            const btn = els.presetBtns[key];
-            if (!btn) return;
-            btn.classList.toggle("active", key === level);
-        });
-    }
-
     function setVisionIcon(key) {
         const iconKey = VISION_ICONS[key] ? key : "idle";
         if (iconKey === lastVisionIconKey || !els.visionShapeIcon) return;
@@ -1167,17 +1120,6 @@
             } else {
                 state.detection = { enabled: optimisticLocks.detectionVal };
                 state.detection_enabled = optimisticLocks.detectionVal;
-            }
-        }
-
-        if (now < optimisticLocks.levelUntil) {
-            if (state.conveyor.level === optimisticLocks.levelVal) {
-                optimisticLocks.levelUntil = 0;
-            } else {
-                const p = DEMO_SPEED_PRESETS[optimisticLocks.levelVal] || 60;
-                state.conveyor.level = optimisticLocks.levelVal;
-                state.conveyor.target_percent = p;
-                state.conveyor.target_ms = pwmToMs(p);
             }
         }
 
@@ -1263,12 +1205,6 @@
                 : true;
 
         const conveyor = state.conveyor || {};
-        const speedPct = Math.max(0, Math.min(100, Number(conveyor.speed_percent || 0)));
-        const targetPct = Number(conveyor.target_percent || 60);
-        const speedMs = Number(conveyor.speed_ms || 0);
-        const maxMs = Number(conveyor.max_speed_ms || 0.20);
-        const levelKey = conveyor.level || "medium";
-        const levelLabel = LEVEL_LABEL[levelKey] || "Standard";
         const conveyorRunning = Boolean(conveyor.running);
 
         // 3. Update the two smart-home device tiles
@@ -1280,20 +1216,8 @@
             els.btnConveyorToggle.classList.toggle("is-on", conveyorRunning);
             els.btnConveyorToggle.setAttribute("aria-pressed", String(conveyorRunning));
         }
-        if (els.btnConveyorStart) {
-            els.btnConveyorStart.classList.toggle("is-current", conveyorRunning);
-        }
-        if (els.btnConveyorStop) {
-            els.btnConveyorStop.classList.toggle("is-current", !conveyorRunning);
-        }
         if (els.conveyorStatusText) {
-            if (conveyorRunning) {
-                els.conveyorStatusText.textContent = `Running • ${levelLabel}`;
-            } else if (speedPct > 0.2) {
-                els.conveyorStatusText.textContent = "Slowing down...";
-            } else {
-                els.conveyorStatusText.textContent = "Idle";
-            }
+            els.conveyorStatusText.textContent = conveyorRunning ? "Running" : "Idle";
         }
 
         if (els.tileDetection) {
@@ -1322,60 +1246,28 @@
             }
         }
 
-        // 4. Speed gauge & three speed presets
-        if (state.presets) {
-            ["slow", "medium", "fast"].forEach((k) => {
-                if (state.presets[k] && els.presetMsLabels[k]) {
-                    els.presetMsLabels[k].textContent =
-                        Number(state.presets[k].speed_ms).toFixed(2) + " m/s";
-                }
-            });
+        // 4. Conveyor state (one fixed Standard speed, ON/OFF only)
+        if (els.beltMetric) {
+            els.beltMetric.textContent = conveyorRunning ? "Running" : "Stopped";
         }
-
-        els.speedValue.textContent = speedMs.toFixed(2);
-        els.gaugeMaxLabel.textContent = maxMs.toFixed(2) + " m/s";
-        if (els.heroSpeedMetric) {
-            els.heroSpeedMetric.textContent = conveyorRunning
-                ? `${speedMs.toFixed(2)} m/s (${levelLabel})`
-                : "Stopped";
+        if (els.conveyorStateValue) {
+            els.conveyorStateValue.textContent = conveyorRunning ? "Running" : "Stopped";
         }
-
-        const ratio = maxMs > 0 ? Math.max(0, Math.min(1, speedMs / maxMs)) : 0;
-        const dashOffset = GAUGE_ARC_LENGTH * (1 - ratio);
-        els.gaugeArc.style.strokeDashoffset = dashOffset.toFixed(2);
-
-        els.speedPwmTag.textContent = `${levelLabel} • ${Math.round(speedPct)}%`;
-        setActivePresetButton(levelKey);
-
-        if (conveyorRunning || speedPct > 0.2) {
-            els.modeBadge.className = "state-pill state-running";
-            els.modeBadge.textContent = conveyorRunning ? "Running" : "Stopping...";
-        } else {
-            els.modeBadge.className = "state-pill state-stopped";
-            els.modeBadge.textContent = "Idle";
+        if (els.conveyorStateLabel) {
+            els.conveyorStateLabel.textContent = conveyorRunning
+                ? (detectionEnabled
+                    ? "Fixed Standard speed \u2022 AI sorting active"
+                    : "Fixed Standard speed \u2022 AI vision paused")
+                : "Fixed Standard speed \u2022 belt stopped";
         }
-
-        if (!conveyorRunning && speedPct <= 0.2) {
-            els.speedStateLabel.textContent = `Idle • ${levelLabel} preset selected (${targetPct}% PWM)`;
-            els.beltStripes.style.animationPlayState = "paused";
-        } else if (!conveyorRunning && speedPct > 0.2) {
-            els.speedStateLabel.textContent = "Decelerating smoothly to 0 m/s...";
-            const animDuration = Math.max(0.24, 1.5 - (speedPct / 100) * 1.2);
-            els.beltStripes.style.animationDuration = animDuration.toFixed(2) + "s";
-            els.beltStripes.style.animationPlayState = "running";
-        } else {
-            if (Math.abs(speedPct - targetPct) <= 1.5) {
-                els.speedStateLabel.textContent = detectionEnabled
-                    ? `Cruising steadily at ${levelLabel}`
-                    : "Conveyor running free (AI vision paused)";
-            } else if (speedPct < targetPct) {
-                els.speedStateLabel.textContent = `Accelerating smoothly to ${levelLabel}...`;
-            } else {
-                els.speedStateLabel.textContent = `Adjusting speed to ${levelLabel}...`;
-            }
-            const animDuration = Math.max(0.24, 1.5 - (speedPct / 100) * 1.2);
-            els.beltStripes.style.animationDuration = animDuration.toFixed(2) + "s";
-            els.beltStripes.style.animationPlayState = "running";
+        if (els.beltStripes) {
+            els.beltStripes.style.animationPlayState = conveyorRunning ? "running" : "paused";
+        }
+        if (els.modeBadge) {
+            els.modeBadge.className = conveyorRunning
+                ? "state-pill state-running"
+                : "state-pill state-stopped";
+            els.modeBadge.textContent = conveyorRunning ? "Running" : "Idle";
         }
 
         // 5. AI camera view & hero card atmosphere
@@ -1541,7 +1433,7 @@
                 els.heroCard.className = "hero-card mood-active";
                 els.heroHeadline.textContent = "Everything is running smoothly";
                 els.heroSummary.textContent =
-                    `The belt is cruising at ${levelLabel} (${speedMs.toFixed(2)} m/s) and ` +
+                    "The belt is running at its fixed Standard speed and " +
                     "the AI camera is ready to sort each item.";
             } else if (conveyorRunning && !detectionEnabled) {
                 els.heroCard.className = "hero-card mood-manual";
@@ -2542,12 +2434,6 @@
                 total: total,
             },
             conveyor: {
-                speed_percent: demoSim.currentPwm,
-                target_percent: demoSim.configuredPwm,
-                speed_ms: pwmToMs(demoSim.currentPwm),
-                target_ms: pwmToMs(demoSim.configuredPwm),
-                max_speed_ms: DEMO_MAX_SPEED_MS,
-                level: demoSim.level,
                 mode: demoSim.running ? "automatic" : "stopped",
                 running: demoSim.running,
             },
@@ -2569,11 +2455,6 @@
             snapshot_storage: {
                 count: demoSim.snapshotCount,
                 max: 10000,
-            },
-            presets: {
-                slow: { pwm_percent: 30, speed_ms: pwmToMs(30) },
-                medium: { pwm_percent: 60, speed_ms: pwmToMs(60) },
-                fast: { pwm_percent: 90, speed_ms: pwmToMs(90) },
             },
             cylinders: {
                 xilanh1: { push_count: demoSim.cylCounts[1], mapped_class: "Cube" },
@@ -2601,16 +2482,6 @@
         renderState(buildDemoSnapshot());
 
         setInterval(function () {
-            const effectiveTarget = demoSim.running ? demoSim.configuredPwm : 0;
-            const diff = effectiveTarget - demoSim.currentPwm;
-            if (Math.abs(diff) <= 4.0) {
-                demoSim.currentPwm = effectiveTarget;
-            } else if (diff > 0) {
-                demoSim.currentPwm = Math.round((demoSim.currentPwm + 4.0) * 10) / 10;
-            } else {
-                demoSim.currentPwm = Math.round((demoSim.currentPwm - 4.0) * 10) / 10;
-            }
-
             demoSim.tick += 1;
             const cycle = demoSim.tick % 16;
 
@@ -2947,63 +2818,6 @@
             );
         } catch (_err) {
             optimisticLocks.detectionUntil = 0;
-            if (latestState) renderState(latestState);
-            showToast("Lost connection to the Raspberry Pi web server", true);
-        }
-    }
-
-    async function requestSpeedChange(level) {
-        if (!requireAuthOrPrompt()) return;
-
-        setActivePresetButton(level);
-
-        if (runtimeCfg.demoMode) {
-            const pwm = DEMO_SPEED_PRESETS[level];
-            if (!pwm) return;
-            demoSim.level = level;
-            demoSim.configuredPwm = pwm;
-            renderState(buildDemoSnapshot());
-            const label = LEVEL_LABEL[level] || level;
-            const suffix = demoSim.running ? "" : " (Start the conveyor to run)";
-            showToast(
-                `⚡ ${label} mode selected: ${pwmToMs(pwm).toFixed(2)} m/s${suffix}`,
-                false
-            );
-            return;
-        }
-
-        optimisticLocks.levelUntil = Date.now() + 950;
-        optimisticLocks.levelVal = level;
-        if (latestState) {
-            const optimistic = applyOptimisticOverrides(latestState);
-            renderState(optimistic, { optimistic: true });
-        }
-
-        try {
-            const reply = await dispatchControl("speed", "/api/speed", { level: level });
-            if (reply.status === 401) {
-                optimisticLocks.levelUntil = 0;
-                if (latestState) renderState(latestState);
-                handleUnauthorizedResponse(reply.error);
-                return;
-            }
-            if (!reply.ok) {
-                optimisticLocks.levelUntil = 0;
-                if (latestState) renderState(latestState);
-                showToast(reply.error || "Unable to change the conveyor speed", true);
-                return;
-            }
-            if (reply.state) {
-                renderState(reply.state);
-            }
-            const label = LEVEL_LABEL[reply.level || level] || level;
-            const suffix = reply.running === false ? " (Tap the Conveyor switch to run)" : "";
-            showToast(
-                `⚡ ${label} mode: ${Number(reply.speed_ms || pwmToMs(DEMO_SPEED_PRESETS[level])).toFixed(2)} m/s${suffix}`,
-                false
-            );
-        } catch (_err) {
-            optimisticLocks.levelUntil = 0;
             if (latestState) renderState(latestState);
             showToast("Lost connection to the Raspberry Pi web server", true);
         }
@@ -3429,16 +3243,6 @@
             requestConveyorRunning(!effCur);
         });
     }
-    if (els.btnConveyorStart) {
-        els.btnConveyorStart.addEventListener("click", function () {
-            requestConveyorRunning(true);
-        });
-    }
-    if (els.btnConveyorStop) {
-        els.btnConveyorStop.addEventListener("click", function () {
-            requestConveyorRunning(false);
-        });
-    }
 
     if (els.btnDetectionToggle) {
         els.btnDetectionToggle.addEventListener("click", function () {
@@ -3462,15 +3266,6 @@
             requestDetectionEnabled(false);
         });
     }
-
-    ["slow", "medium", "fast"].forEach((lvl) => {
-        const btn = els.presetBtns[lvl];
-        if (btn) {
-            btn.addEventListener("click", function () {
-                requestSpeedChange(lvl);
-            });
-        }
-    });
 
     // Server Pairing Sheet (GitHub Pages / Remote Tunnel)
     function saveServerBaseUrl(rawUrl) {
