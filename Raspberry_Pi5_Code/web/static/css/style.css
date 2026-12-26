@@ -1155,10 +1155,10 @@ html[data-theme="dark"] .hero-card.mood-manual {
 }
 
 /* ==========================================================================
-   WEATHER BREEZE SPEEDOMETER & FAN PRESETS
+   CONVEYOR STATUS CARD
    ========================================================================== */
 
-.breeze-speed-card {
+.conveyor-status-card {
     background: var(--bg-tile-off);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-lg);
@@ -1186,21 +1186,13 @@ html[data-theme="dark"] .hero-card.mood-manual {
     margin-top: 3px;
 }
 
-.breeze-reading #speed-value {
-    font-size: 2.3rem;
-    font-weight: 800;
-    line-height: 1;
-    letter-spacing: -0.03em;
-    font-variant-numeric: tabular-nums;
-}
-
 .breeze-reading small {
     font-size: 0.95rem;
     font-weight: 700;
     color: var(--accent-sky);
 }
 
-.pwm-chip {
+.conveyor-chip {
     font-size: 0.72rem;
     font-weight: 700;
     padding: 2px 9px;
@@ -1210,34 +1202,10 @@ html[data-theme="dark"] .hero-card.mood-manual {
     margin-left: 4px;
 }
 
-.breeze-desc {
+.conveyor-desc {
     font-size: 0.79rem;
     color: var(--text-secondary);
     margin-top: 5px;
-}
-
-.mini-gauge-wrap {
-    width: 138px;
-    flex-shrink: 0;
-}
-
-.speed-gauge {
-    width: 100%;
-    display: block;
-}
-
-.gauge-track {
-    stroke: rgba(148, 163, 184, 0.22);
-}
-
-.gauge-value {
-    transition: stroke-dashoffset 0.22s ease;
-}
-
-.gauge-limit {
-    fill: var(--text-muted);
-    font-size: 11px;
-    font-weight: 600;
 }
 
 /* Smooth Flowing Streamline */
@@ -1280,66 +1248,6 @@ html[data-theme="dark"] .hero-card.mood-manual {
 @keyframes streamFlow {
     from { background-position: 0 0; }
     to { background-position: 28px 0; }
-}
-
-.presets-header {
-    font-size: 0.77rem;
-    font-weight: 650;
-    color: var(--text-muted);
-    margin-bottom: 8px;
-}
-
-.speed-presets {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 9px;
-}
-
-.preset-btn {
-    background: var(--bg-subtle);
-    color: var(--text-primary);
-    border: 1px solid var(--border-subtle);
-    border-radius: 14px;
-    padding: 10px 8px;
-    cursor: pointer;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
-    transition: all 0.16s ease;
-}
-
-.preset-btn:hover:not(:disabled) {
-    border-color: var(--accent-sky);
-    transform: translateY(-2px);
-}
-
-.preset-btn.active {
-    background: var(--bg-glass-strong);
-    border-color: var(--accent-sky);
-    box-shadow: var(--shadow-tile-on);
-}
-
-.preset-emoji {
-    font-size: 1rem;
-    line-height: 1.1;
-}
-
-.preset-name {
-    font-size: 0.86rem;
-    font-weight: 750;
-}
-
-.preset-ms {
-    font-size: 0.8rem;
-    font-weight: 700;
-    color: var(--accent-sky);
-    font-variant-numeric: tabular-nums;
-}
-
-.preset-pwm {
-    font-size: 0.69rem;
-    color: var(--text-muted);
 }
 
 /* ==========================================================================
@@ -2373,10 +2281,6 @@ button.auth-locked {
     .breeze-top {
         flex-direction: column;
         align-items: flex-start;
-    }
-    .mini-gauge-wrap {
-        width: 170px;
-        align-self: center;
     }
     .shape-snap-thumb-btn {
         width: 104px;

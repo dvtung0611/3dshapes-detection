@@ -443,7 +443,6 @@ esp32 = PiESP32Comm(
     on_detection=web_ctx.get("on_detection"),
     on_connection_change=web_ctx["set_esp32_connected"],
 )
-web_ctx["set_speed_handler"](esp32.send_speed)
 web_ctx["set_conveyor_handler"](esp32.send_running_state)
 web_ctx["set_detection_handler"](esp32.set_detection_enabled)
 web_ctx["set_reset_handler"](esp32.reset_pushed_counts)
