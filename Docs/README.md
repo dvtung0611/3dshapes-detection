@@ -18,4 +18,4 @@ Tệp khóa `*.dwl` / `*.dwl2` do AutoCAD sinh ra khi mở bản vẽ được l
 ## `Bao_cao/` — Báo cáo đồ án
 
 - `BaoCao_DVT.docx` — bản gốc soạn thảo
-- `BaoCao_DVT.pdf` — bản xuất để nộp (89 trang A4)
+- `BaoCao_DVT.pdf` — bản xuất để nộp (90 trang A4)
