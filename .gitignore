@@ -16,6 +16,7 @@ YOLO_Dataset/*.cache
 
 # Heavy prediction outputs & redundant checkpoints
 runs/segment/predict/
+runs/segment/val_test/
 runs/segment/train/weights/last.pt
 runs/segment/train/weights/best_ncnn_model/
 yolo11n-seg.pt
@@ -23,6 +24,7 @@ yolo11n-seg.pt
 # Runtime object snapshots captured on Raspberry Pi
 snapshots/
 **/snapshots/
+snapshots_local/
 
 # OS & IDE files
 .DS_Store
