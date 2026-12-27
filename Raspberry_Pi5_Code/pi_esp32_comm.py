@@ -37,6 +37,9 @@ LOST_TIMEOUT = 0.20      # Track is dropped after 0.20 s without a matching dete
 TRACK_IOU_MIN = 0.20     # Minimum IoU to match a detection to an existing track
 TRACK_CENTER_FACTOR = 0.60  # Fallback match: center distance <= factor * max box side (px)
 
+# Simulated travel time per sensor when testing without a real ESP32 (seconds)
+VIRTUAL_SENSOR_INTERVAL_SEC = 0.45
+
 CLASS_NAMES = {
     0: "Cuboid",
     1: "Cube",
