@@ -41,7 +41,7 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 * The web dashboard shows the **active objects** list (ID, shape, remaining count, target cylinder, state) in real time.
 
 ### Camera pipeline performance
-* Camera target **29–30 FPS** (`CAMERA_FPS_MIN = 29`, `CAMERA_FPS_MAX = 30`), with all detections processed per frame.
+* Camera configured for **56 FPS** at 640×480 (`CAMERA_FPS_MIN = CAMERA_FPS_MAX = 56`); measured end-to-end throughput ≈ **41–46 FPS**, with all detections processed per frame.
 * Detection confirmation time **0.5 s** (`CONFIRM_TIME` in `pi_esp32_comm.py`), lost-track timeout `0.20 s`.
 
 ### All-in-one architecture on the Raspberry Pi 5 (`https://3dshapes-detection.online`)
