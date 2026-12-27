@@ -1,6 +1,6 @@
 # Automatic 3D Shape Sorting System — `3dshapes-detection.online`
 
-The system uses a **Camera on a Raspberry Pi 5** with a **YOLO11n-seg (NCNN)** model to detect three types of 3D shapes in real time (**Cuboid**, **Cube**, **Cylinder**), sends commands over **USB OTG** to an **ESP32-S3** that drives the PWM conveyor and 3 pneumatic cylinders to push each shape into its tray, and runs an **all-in-one web server directly on the Raspberry Pi 5** behind the domain **`https://3dshapes-detection.online`** (Cloudflare Tunnel + low-latency bidirectional WebSocket + login protection).
+The system uses a **Camera on a Raspberry Pi 5** with a **YOLO11n-seg (NCNN)** model to detect three types of 3D shapes in real time (**Cuboid**, **Cube**, **Cylinder**), sends commands over **USB OTG** to an **ESP32-S3** that drives the conveyor (one fixed speed) and 3 pneumatic cylinders to push each shape into its tray, and runs an **all-in-one web server directly on the Raspberry Pi 5** behind the domain **`https://3dshapes-detection.online`** (Cloudflare Tunnel + low-latency bidirectional WebSocket + login protection).
 
 Source code: https://github.com/dvtung0611/3dshapes-detection
 
@@ -17,14 +17,9 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 
 > The shape → cylinder assignment is controlled by the bitmask macros `MASK1`, `MASK2`, `MASK3` in `ESP32_Code/esp32_main.c` (bit `N` = `class_id "N"`). After editing them, update `CLASS_TO_CYLINDER` in `pi_esp32_comm.py` and `SHAPE_TO_CYLINDER` in the web UI to match.
 
-### Conveyor speed presets
-| Web mode | Technical level | PWM duty | Displayed speed (`m/s`)* | Notes |
-| :--- | :---: | :---: | :---: | :--- |
-| **🌿 Slow** | `Slow` | `30%` | `0.06 m/s` | Gentle, quiet run |
-| **⚡ Medium** | `Medium` | `60%` | `0.12 m/s` | **Default at startup** |
-| **🚀 Fast** | `Fast` | `90%` | `0.18 m/s` | High throughput |
-
-> *(\*) Speed in `m/s` is derived from `MAX_SPEED_AT_100_PWM_MS = 0.20` (`0.20 m/s` at 100% PWM). See Section 6 to recalibrate it against the measured belt speed.*
+### Conveyor speed — one fixed "Standard" speed
+* The belt runs at a **single fixed speed**: the motor output (`GPIO 47`) is held **plain `HIGH`** while running (no PWM, no MCPWM). The old `Slow / Medium / Fast` presets, the `m/s` gauge, `set_speed`, `POST /api/speed` and the `MAX_SPEED_AT_100_PWM_MS` calibration were all removed — the web UI now only offers **Run / Stop**.
+* The firmware ignores any `set_speed` command still in flight from an older client. To change the belt speed, change it in hardware (motor gearing / driver) or re-introduce a PWM output in `ESP32_Code/esp32_main.c`.
 
 ### Multi-object detection with sequential IDs and countdown pushing
 * The camera pipeline processes **every detection in each frame** (not only the first one), so several shapes can be on the belt at the same time.
@@ -35,7 +30,7 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
   * **Push guard (`PUSH_GUARD_SETTLE_MS = 500 ms`).** From the moment an object's `count` reaches `0` at its station (push scheduled) until the piston has fired and settled (travel delay `position_delay` + solenoid pulse `time_position_high = 500 ms` + `500 ms` settle), **only that station's own beam** (Cylinder 1 → Sensor 1, Cylinder 2 → Sensor 2, Cylinder 3 → Sensor 3) is blanked. A bounced edge from the object (e.g. a long Cuboid) or the piston on its own sensor must not be counted as a pass of the next queued object. Downstream sensors are not blanked: a trailing object reaching them during another object's push (e.g. Cube pushed at Cylinder 1 while a Cuboid passes Sensor 3) is still counted. A beam that becomes HIGH during the guard only starts its 30 ms HIGH time when the guard ends.
   * **Pending-push noise rejection.** An object that has passed its sensor and is waiting for its cylinder to fire can never really reach a downstream sensor within the travel delay (station-to-station transit is several times longer), so an edge arriving in that window is dropped without removing the queued object or cancelling its push.
   * **Target-station guard.** `count` can reach `0` only at the sensor of the object's own target cylinder. If an object's edge arrives downstream of its own target (e.g. a Cylinder at Sensor 3 without ever being seen at Sensor 2) it is reported as `MISS` for its target cylinder and discarded — the wrong cylinder never fires. If an object skips its expected sensor (e.g. a Cuboid not seen by Sensor 2, now at Sensor 3), the skipped step is caught up in one edge so the push is still scheduled at the correct (target) cylinder.
-  * **Minimum transit time (`min_transit_s1_to_s2 = 2000 ms`, `min_transit_s2_to_s3 = 2500 ms`, `min_transit_s1_to_s3 = 4500 ms`).** An edge is credited to a queued object only if enough time has passed since that object's previous station (creation at Sensor 1 counts as the first station). Measured transit at FAST: S1→S2 ≈ 2.5–3.1 s, S2→S3 ≈ 4.4 s, S1→S3 ≈ 6.9–7.6 s; even at 100% PWM the minimums are ≈ 2.2 s / 4.0 s / 6.2 s, so a real object always passes. A stray edge arriving too early (e.g. a pushed Cuboid still protruding in the tray and re-blocking Sensor 3 right after the next object was confirmed — 20:05:17 log, 53 ms after Cylinder id=59 was created) is logged (`ignored (too fast)`) and dropped without touching the queue: it no longer schedules an empty Cylinder 3 push nor removes the queued object.
+  * **Minimum transit time (`min_transit_s1_to_s2 = 2000 ms`, `min_transit_s2_to_s3 = 2500 ms`, `min_transit_s1_to_s3 = 4500 ms`).** An edge is credited to a queued object only if enough time has passed since that object's previous station (creation at Sensor 1 counts as the first station). Measured at the fixed Standard speed: S1→S2 ≈ 2.5–3.1 s, S2→S3 ≈ 4.4 s, S1→S3 ≈ 6.9–7.6 s — well above the minimums (2.0 / 2.5 / 4.5 s), so a real object always passes. A stray edge arriving too early (e.g. a pushed Cuboid still protruding in the tray and re-blocking Sensor 3 right after the next object was confirmed — 20:05:17 log, 53 ms after Cylinder id=59 was created) is logged (`ignored (too fast)`) and dropped without touching the queue: it no longer schedules an empty Cylinder 3 push nor removes the queued object.
   * **Short LOW pulses are rejected (`SENSOR_LOW_CONFIRM_MS = 20 ms`).** A latched LOW edge is processed only if the beam is still LOW 20 ms later; narrower pulses are electrical noise and are ignored.
   * **No duplicate queue nodes.** The ESP32 rejects a `new_object` whose `id` is already in the list, and the Pi never demotes/re-sends a track that has already been dispatched (`dispatched = True`); a late class flip on an object leaving the camera is ignored.
   * Log lines (`[TX]`, `[CONFIRMED]`, `[PROGRESS]`, `[CYLINDER]`, `[MISS]`, `[TRACK]`) carry a wall-clock `HH:MM:SS.mmm` timestamp to correlate them with the ESP32 log.
@@ -66,8 +61,8 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 ### Login & security
 | Access level | Permissions on the UI and API |
 | :--- | :--- |
-| **Guest (not logged in)** | **View only**: live AI camera view, tray counters, speed gauge (`m/s`), cylinder states 1/2/3, active objects and timeline. All control commands are rejected with `401 Unauthorized` on both REST API and WebSocket. |
-| **Operator (logged in)** | **Full independent control**:<br>• **Conveyor (`Run` / `Stop`)**: start or stop the belt remotely (the AI camera keeps detecting while the belt is stopped).<br>• **AI camera (`Enable AI` / `Pause`)**: pause AI detection while the belt keeps running, or resume it.<br>• **Speed presets**: switch instantly between `Slow / Medium / Fast` (30% / 60% / 90% PWM).<br>• **Reset**: zero the production counters and delete all snapshots on the Pi. |
+| **Guest (not logged in)** | **View only**: live AI camera view, tray counters, conveyor run state, cylinder states 1/2/3, active objects and timeline. All control commands are rejected with `401 Unauthorized` on both REST API and WebSocket. |
+| **Operator (logged in)** | **Full independent control**:<br>• **Conveyor (`Run` / `Stop`)**: start or stop the belt remotely (the AI camera keeps detecting while the belt is stopped).<br>• **AI camera (`Enable AI` / `Pause`)**: pause AI detection while the belt keeps running, or resume it.<br>• **Reset**: zero the production counters and delete all snapshots on the Pi. |
 
 * **Account security (NOT stored in Git — persistent HMAC-signed session token):**
   * Credentials live only on the Pi desktop at `~/Desktop/tai_khoan_web.txt`:
@@ -89,7 +84,7 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 ├── .github/workflows/
 │   └── deploy-pages.yml              # Builds the static demo on GitHub Pages (fallback)
 ├── ESP32_Code/
-│   └── esp32_main.c                  # ESP-IDF firmware for ESP32-S3 (USB OTG, PWM, 3 sensors, 3 cylinders, linked-list tracker)
+│   └── esp32_main.c                  # ESP-IDF firmware for ESP32-S3 (USB OTG + UART bridge, fixed-speed motor, 3 sensors, 3 cylinders, linked-list tracker)
 ├── Raspberry_Pi5_Code/               # All code deployed on the Raspberry Pi 5 (~/Desktop/3dshapes_detection)
 │   ├── best_ncnn_model/              # YOLO11n-seg model exported to NCNN
 │   ├── snapshots/                    # Auto-created folder storing up to 10,000 snapshots
@@ -169,8 +164,14 @@ Once the domain **`3dshapes-detection.online`** shows **`Active`** on Cloudflare
 | **Solenoid Cylinder 3** (Cuboid) | `GPIO 42` | HIGH for `500 ms` to push (delay `1500 ms` after Sensor 3) |
 | **START button** | `GPIO 6` | Short to `GND` to start the conveyor |
 | **STOP button** | `GPIO 5` | Short to `GND` to stop safely and clear the queue |
-| **Motor PWM** | `GPIO 47` | MCPWM at `20 kHz` for smooth speed control |
-| **Pi data link** | **USB (OTG) port** | USB data cable from the ESP32-S3 native USB port to a Pi 5 USB port |
+| **Motor output** | `GPIO 47` | Plain `HIGH` while the belt runs, `LOW` when stopped — no PWM (one fixed "Standard" speed) |
+| **Pi data link** | **USB (OTG) port** | USB data cable from the ESP32-S3 native USB port to a Pi 5 USB port (primary link). The firmware also listens on UART0 `TX GPIO 43` / `RX GPIO 44` at `115200 8N1`, so a UART bridge cable works too |
+
+### Raspberry Pi 5 status LED
+
+| Peripheral | Pi pin | Description |
+| :--- | :---: | :--- |
+| **Status LED** | `GPIO 26` (physical pin 37) | Lit while the AI camera sees at least one object; off when the frame is empty or AI detection is paused (`LED_HOLD_TIME = 0.3 s` so a single missed frame does not flicker it) |
 
 ### Building and flashing the ESP32-S3 firmware
 `ESP32_Code/` is a complete ESP-IDF project (ESP-IDF v6.x; pulls `esp_tinyusb` and `cjson` via the Component Manager). From `ESP32_Code/`:
@@ -188,7 +189,6 @@ idf.py -p COMx flash
 ### USB protocol between Raspberry Pi 5 and ESP32-S3
 * **Pi 5 → ESP32-S3:**
   * New object: `{"event":"new_object","class_id":"0","id":5}` (`"0"` = Cuboid, `"1"` = Cube, `"2"` = Cylinder; `id` is the sequential object ID)
-  * Set conveyor speed: `{"event":"set_speed","level":"fast","speed":90}` (`slow` = 30, `medium` = 60, `fast` = 90)
   * Run / stop conveyor: `{"event":"set_state","running":true | false}`
   * Request status on connect: `{"event":"get_status"}`
   * Reset batch (sent by the web **New batch** button): `{"event":"reset_batch"}` — clears the ESP32 tracked object list and resets all 3 sensor cursors so nothing from the previous batch is still pushed
@@ -197,7 +197,7 @@ idf.py -p COMx flash
   * Push feedback: `xilanh1:y, xilanh2:n, xilanh3:n, class_id:0, id:5`
   * Miss feedback: `xilanh1:n, xilanh2:n, xilanh3:n, class_id:2, id:5, miss:y, miss_cylinder:2`
   * Countdown progress: `{"event":"object_progress","id":5,"class_id":"2","count":1,"sensor":1}`
-  * Periodic telemetry: `{"event":"telemetry","speed":60.0,"target_speed":60,"mode":"automatic","running":true}`
+  * Periodic telemetry: `{"event":"telemetry","mode":"automatic","running":true}` (every 1 s, and immediately on every run/stop change)
 
 ### Real-time channels & API on `https://3dshapes-detection.online`
 * **Public (view only):**
@@ -207,7 +207,7 @@ idf.py -p COMx flash
   * `GET /snapshots/<file>` — serves object snapshot images from RAM cache / the `snapshots/` folder.
   * `GET /api/auth/me`, `POST /api/login`, `POST /api/logout` — HMAC session management.
 * **Authentication required (`401 Unauthorized` when logged out):**
-  * `POST /api/conveyor`, `POST /api/detection`, `POST /api/speed`, `POST /api/reset`.
+  * `POST /api/conveyor`, `POST /api/detection`, `POST /api/reset`.
 
 ---
 
@@ -220,9 +220,8 @@ idf.py -p COMx flash
   ```bash
   sudo systemctl status cloudflared --no-pager
   ```
-* **Tuning `m/s` or cylinder travel delays:**
-  * Adjust `MAX_SPEED_AT_100_PWM_MS` in `pi_esp32_comm.py` and `web/server.py` to match the measured belt speed.
-  * Adjust `position_delay_1`, `position_delay` and `position_delay_3` at the top of `ESP32_Code/esp32_main.c` to center each shape under its cylinder.
+* **Tuning cylinder travel delays:**
+  * The belt runs at one fixed speed (there is no `m/s` / PWM variable left to recalibrate), so tune `position_delay_1`, `position_delay` and `position_delay_3` at the top of `ESP32_Code/esp32_main.c` once to center each shape under its cylinder.
   * Adjust `CONFIRM_TIME` in `pi_esp32_comm.py` to change the confirmation time (default 0.5 s).
 * **Static demo fallback on GitHub Pages:**
   `https://dvtung0611.github.io/3dshapes-detection/` remains available as a browser-only simulation when the Raspberry Pi is off.
