@@ -1,0 +1,23 @@
+*[1]HỆ THỐNG ĐIỀU KHIỂN BĂNG TẢI & PHÂN LOẠI SẢN PHẨM (ESP32-S3)
+*[2]BỘ BẢN VẼ CHUẨN 3 TỜ A3 (NGUỒN - ĐIỀU KHIỂN ESP32-S3 - KHÍ NÉN)
+*[3]TIÊU CHUẨN IEC 60617 / ISO 1219-1
++[1]%SL_DIR%iec4/;%SL_DIR%iec4/1-/;%SL_DIR%pneu_mm/;%SL_DIR%panel_mm/
++[2]ACE_IEC_MENU.DAT
++[3]ACE_PANEL_MENU_IEC.DAT
++[10]0
++[11]1
++[13]1
++[21]0
++[24]
++[26](0.0 0.025 0.0 )
++[29]0
++[30]1
+===SƠ ĐỒ MẠCH CẤP NGUỒN & PHÂN PHỐI (220VAC -> 24VDC -> 5VDC)
+===01
+Sheet_01_Mach_Cap_Nguon.dwg
+===SƠ ĐỒ MẠCH ĐIỀU KHIỂN & CÔNG SUẤT ESP32-S3 (NGÕ VÀO -> MCU -> NGÕ RA)
+===02
+Sheet_02_Mach_DieuKhien_ESP32S3.dwg
+===SƠ ĐỒ NGUYÊN LÝ KHÍ NÉN 3 TRẠM PHÂN LOẠI (CHUẨN ISO 1219-1)
+===03
+Sheet_03_SoDo_KhiNen_ISO1219.dwg

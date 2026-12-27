@@ -44,3 +44,7 @@ cloudflare_token.txt
 *.secret
 .env
 .env.*
+
+# AutoCAD lock files
+*.dwl
+*.dwl2
