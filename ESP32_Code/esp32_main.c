@@ -128,7 +128,7 @@ static const TickType_t min_transit_s1_to_s2 = pdMS_TO_TICKS(2000);
 static const TickType_t min_transit_s2_to_s3 = pdMS_TO_TICKS(2500);
 static const TickType_t min_transit_s1_to_s3 = pdMS_TO_TICKS(4500);
 
-/* Conveyor motor output (GPIO 47 -> opto/MOSFET module U5).
+/* Conveyor motor output (GPIO 47 -> opto/MOSFET module U4).
  * Speed control is REMOVED: the belt runs at one fixed "Standard" speed.
  * The output is held HIGH while the system runs and LOW while it is stopped,
  * so the switching stage never chops (no PWM, no opto bandwidth limit). */
