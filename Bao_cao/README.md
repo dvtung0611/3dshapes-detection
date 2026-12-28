@@ -1,6 +1,15 @@
-# Tài liệu kỹ thuật — Hệ thống phân loại vật thể 3D
+# Hồ sơ đồ án — Hệ thống phân loại vật thể 3D trên băng tải
 
-## `Ban_ve_dien/` — Hồ sơ bản vẽ (AutoCAD Electrical)
+Thư mục này chỉ chứa **2 tệp báo cáo để nộp**:
+
+| Tệp | Nội dung |
+|---|---|
+| `BaoCao_DVT.docx` | Bản Word gốc (đã cập nhật toàn bộ hình vẽ, chữ trong sơ đồ ≥ 10 pt, ký hiệu toán học) |
+| `BaoCao_DVT.pdf` | Bản xuất để nộp: 94 trang PDF (2 trang bìa không đánh số, 8 trang đầu đánh số i–viii, 84 trang nội dung đánh số 1–84) |
+
+## Bản vẽ điện
+
+Xem thư mục [`../Ban_ve_dien/`](../Ban_ve_dien/):
 
 | Tệp | Nội dung |
 |---|---|
@@ -14,8 +23,3 @@
 Bản vẽ đã được đối chiếu với mã nguồn (`ESP32_Code/esp32_main.c`, `Raspberry_Pi5_Code/pi_esp32_comm.py`): số hiệu GPIO của cảm biến, van xy-lanh, START/STOP và động cơ băng tải trùng khớp.
 
 Tệp khóa `*.dwl` / `*.dwl2` do AutoCAD sinh ra khi mở bản vẽ được loại khỏi git (xem `.gitignore`).
-
-## `Bao_cao/` — Báo cáo đồ án
-
-- `BaoCao_DVT.docx` — bản gốc soạn thảo (đã cập nhật hình, chữ trong sơ đồ, ký hiệu toán)
-- `BaoCao_DVT.pdf` — bản xuất để nộp (91 trang A4)
