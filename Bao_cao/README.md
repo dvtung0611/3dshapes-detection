@@ -5,7 +5,7 @@ Thư mục này chỉ chứa **2 tệp báo cáo để nộp**:
 | Tệp | Nội dung |
 |---|---|
 | `BaoCao_DVT.docx` | Bản Word gốc (đã cập nhật toàn bộ hình vẽ, chữ trong sơ đồ ≥ 10 pt, ký hiệu toán học) |
-| `BaoCao_DVT.pdf` | Bản xuất để nộp: 94 trang PDF (2 trang bìa không đánh số, 8 trang đầu đánh số i–viii, 84 trang nội dung đánh số 1–84) |
+| `BaoCao_DVT.pdf` | Bản xuất để nộp: 104 trang PDF (2 trang bìa + 6 trang form không đánh số, 8 trang đầu đánh số i–viii, 88 trang nội dung đánh số 1–88) |
 
 ## Bản vẽ điện
 
