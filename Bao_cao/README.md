@@ -4,10 +4,10 @@ Thư mục này chứa bộ hồ sơ báo cáo và biểu mẫu để nộp (**6
 
 | Tệp | Nội dung |
 |---|---|
-| `BaoCao_DVT.docx` | Bản Word báo cáo ĐATN gốc (đã cập nhật toàn bộ hình vẽ 300 DPI không méo tỷ lệ, chữ trong sơ đồ ≥ 10 pt, Hình 3.8 tăng tương phản in/photo trắng đen, chữ đoạn mã 9,5 pt Consolas, bảng Phần I đúng mẫu TLU và đối soát 100% theo mã nguồn thực tế) |
-| `BaoCao_DVT.pdf` | Bản PDF xuất từ Microsoft Word: 105 trang (2 trang bìa + 6 trang biểu mẫu không đánh số, 8 trang đầu đánh số i–viii, 89 trang nội dung đánh số 1–89) |
-| `Bản theo dõi datn Đinh Văn Tùng.docx` / `.pdf` | Bản theo dõi ĐATN (4 trang, đồng bộ 100% thông tin sinh viên, tên đề tài và bảng Phần I với `BaoCao_DVT.docx`) |
-| `Giao nhiệm vụ Đinh Văn Tùng.docx` / `.pdf` | Phiếu giao nhiệm vụ ĐATN (2 trang, đồng bộ 100% tên đề tài và nội dung với `BaoCao_DVT.docx`) |
+| `BaoCao_DVT.docx` | Bản Word báo cáo ĐATN gốc (gồm 2 trang bìa, phần mở đầu `i–viii`, nội dung 4 chương + kết luận + phụ lục + TLTK `1–90`; toàn bộ hình vẽ 300 DPI không méo tỷ lệ, chữ sơ đồ ≥ 10 pt, Hình 3.8 tăng tương phản in/photo trắng đen, chữ đoạn mã 9,5 pt Consolas, công thức/trích dẫn chuẩn IEEE 1–61 và đối soát 100% mã nguồn thực tế) |
+| `BaoCao_DVT.pdf` | Bản PDF xuất từ Microsoft Word: 100 trang (2 trang bìa không đánh số, 8 trang đầu đánh số i–viii, 90 trang nội dung đánh số 1–90) |
+| `Bản theo dõi datn Đinh Văn Tùng.docx` / `.pdf` | Bản theo dõi ĐATN nộp rời (4 trang, đầy đủ thông tin sinh viên, tên đề tài chính thức và bảng Phần I đúng mẫu TLU) |
+| `Giao nhiệm vụ Đinh Văn Tùng.docx` / `.pdf` | Phiếu giao nhiệm vụ ĐATN nộp rời (2 trang, bố cục chuẩn 2 trang gọn gàng) |
 
 ## Bản vẽ điện
 
