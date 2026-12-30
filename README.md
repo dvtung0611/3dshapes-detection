@@ -102,7 +102,7 @@ Source code: https://github.com/dvtung0611/3dshapes-detection
 │       └── static/
 │           ├── css/style.css         # Glassmorphism Bright / Aurora themes, responsive
 │           └── js/app.js             # Same-origin instant sync (Optimistic UI + WebSocket)
-├── Bao_cao/                          # Báo cáo đồ án để nộp: BaoCao_DVT.docx + BaoCao_DVT.pdf (kèm README.md mô tả hồ sơ)
+├── Bao_cao/                          # Báo cáo đồ án để nộp: 41.Đinh Văn Tùng.docx + 41.Đinh Văn Tùng.pdf (kèm README.md mô tả hồ sơ)
 ├── Ban_ve_dien/                      # Bản vẽ điện AutoCAD Electrical: Sheet_01..03 (.dwg/.pdf/.png), BOM, .wdp, ảnh lắp ráp
 ├── README.md                         # This operating guide
 ```
