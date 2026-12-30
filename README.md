@@ -1,5 +1,9 @@
 # Automatic 3D Shape Sorting System — `3dshapes-detection.online`
 
+**Demo Video (YouTube):** https://youtu.be/DkWsWiTQlc0
+
+[![Watch the demo video on YouTube](https://img.youtube.com/vi/DkWsWiTQlc0/hqdefault.jpg)](https://youtu.be/DkWsWiTQlc0)
+
 The system uses a **Camera on a Raspberry Pi 5** with a **YOLO11n-seg (NCNN)** model to detect three types of 3D shapes in real time (**Cuboid**, **Cube**, **Cylinder**), sends commands over **USB OTG** to an **ESP32-S3** that drives the conveyor (one fixed speed) and 3 pneumatic cylinders to push each shape into its tray, and runs an **all-in-one web server directly on the Raspberry Pi 5** behind the domain **`https://3dshapes-detection.online`** (Cloudflare Tunnel + low-latency bidirectional WebSocket + login protection).
 
 Source code: https://github.com/dvtung0611/3dshapes-detection
